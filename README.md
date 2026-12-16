@@ -1,0 +1,90 @@
+# DJCU2-Win (DJ Conversion Utility 2 for Windows)
+
+A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems.
+
+## Supported Formats
+
+| Format ID | Ecosystem | Read | Write | Dynamic Beatgrids |
+| --- | --- | --- | --- | --- |
+| `rekordbox_xml` | Pioneer Rekordbox XML | Yes | Yes | Yes |
+| `rekordbox_usb` | Pioneer Rekordbox USB (`PIONEER/rekordbox/export.pdb` + `USBANLZ`) | Yes | Yes | Yes |
+| `traktor_nml` | Native Instruments Traktor NML | Yes | Yes | Static + Grid Cue |
+| `serato` | Serato DJ (`_Serato_` + Markers2/BeatGrid) | Yes | Yes | Yes |
+| `virtualdj` | VirtualDJ (`database.xml` + Folders) | Yes | Yes | Yes |
+| `engine_dj` | Denon Engine DJ (`Database2/m.db`) | Yes | Yes | Yes |
+| `djay_pro` | Algoriddim djay Pro | Yes | Yes | Yes |
+| `itunes_xml` | Apple Music / iTunes Library XML | Yes | Yes | No |
+| `djcu_archive` | Open `.djcu` ZIP Archive | Yes | Yes | Yes |
+
+## Dual Rekordbox + Engine DJ USB Sync
+
+DJCU2-Win can build and update a **single-copy** USB drive that works natively on both Pioneer CDJ/XDJ standalone players (`PIONEER/`) and Denon Engine DJ hardware (`Engine Library/`), storing audio files once under `<USB_ROOT>/Contents/<Artist>/<Album>/<Filename>` (saving 50% audio storage):
+
+- `dual_from_source`: Convert any supported DJ library into both Rekordbox USB and Engine DJ on one USB drive with a shared audio pool.
+- `add_engine_to_rekordbox_usb`: Inspect an existing Rekordbox USB (`PIONEER/` kept strictly read-only) and generate `Engine Library/Database2/m.db` pointing to the existing USB audio.
+- `add_rekordbox_to_engine_usb`: Inspect an existing Engine DJ USB (`Engine Library/` kept strictly read-only) and generate `PIONEER/rekordbox/export.pdb` + `USBANLZ` pointing to the existing USB audio.
+
+> **Filesystem Note:** Pioneer CDJ/XDJ standalone players require **FAT32**, **exFAT**, or **HFS+**. DJCU2-Win automatically warns if a target USB drive is formatted as **NTFS**.
+
+```powershell
+.\.venv\Scripts\python.exe -m djcu2 usb drives
+.\.venv\Scripts\python.exe -m djcu2 usb inspect E:\
+.\.venv\Scripts\python.exe -m djcu2 usb sync E:\ --from rekordbox_xml --source C:\path\rekordbox.xml --dry-run
+.\.venv\Scripts\python.exe -m djcu2 usb sync E:\ --mode add_engine_to_rekordbox_usb
+.\.venv\Scripts\python.exe -m djcu2 usb sync E:\ --mode add_rekordbox_to_engine_usb
+```
+
+## Quick Start (Windows)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\pip.exe install -e . --no-build-isolation --no-deps
+```
+
+Launch the desktop GUI:
+
+```powershell
+.\djcu2.bat gui
+```
+
+Or use the CLI:
+
+```powershell
+.\.venv\Scripts\python.exe -m djcu2 detect
+.\.venv\Scripts\python.exe -m djcu2 demo
+.\.venv\Scripts\python.exe -m djcu2 convert --from rekordbox_xml --source C:\path\rekordbox.xml --to traktor_nml=C:\out\collection.nml --dry-run
+.\.venv\Scripts\python.exe -m djcu2 backups
+```
+
+## Safety & Backups
+
+- Source libraries are always opened **strictly read-only**.
+- Before overwriting any existing target file or directory (unless `--dry-run` is active), `BackupManager` creates a timestamped snapshot under `%LOCALAPPDATA%\DJCU2-Win\backups`.
+- Run tests cleanly in isolation:
+
+```powershell
+.\.venv\Scripts\pytest.exe
+```
+
+## Volume Normalization
+
+DJCU2-Win supports both **non-destructive loudness/autogain metadata** and **two-pass EBU R128 (`loudnorm`) audio normalization** via bundled FFmpeg (`imageio-ffmpeg`), targeting `-9.0 LUFS` / `-1.0 dBTP` by default (configurable in both the GUI and CLI). Original source audio files are never overwritten in audio mode.
+
+```powershell
+.\.venv\Scripts\python.exe -m djcu2 convert --from rekordbox_xml --source C:\path\rekordbox.xml --to traktor_nml=C:\out\collection.nml --normalize metadata --target-lufs -9.0
+.\.venv\Scripts\python.exe -m djcu2 usb sync E:\ --from rekordbox_xml --source C:\path\rekordbox.xml --normalize both --target-lufs -9.0 --true-peak -1.0 --write-replaygain-tags
+```
+
+## Standalone Windows Release Packaging
+
+Build a self-contained portable Windows x64 bundle (no Python installation required on the target PC) containing `DJCU2-Win.exe` (GUI), `djcu2-cli.exe` (CLI), and all PySide6/Qt6, `mutagen`, bundled FFmpeg (`imageio-ffmpeg`), SQLite, and VC++ runtime dependencies inside `_internal\`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+```
+
+Outputs are written to `dist\`:
+- `dist\DJCU2-Win-v2.0.0-win-x64\` (portable extracted app folder)
+- `dist\DJCU2-Win-v2.0.0-win-x64.zip` (distributable portable archive)
+- `dist\DJCU2-Win-v2.0.0-win-x64.zip.sha256` (SHA-256 checksum)

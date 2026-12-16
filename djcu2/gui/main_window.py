@@ -1,0 +1,1293 @@
+"""Main studio window and GUI entry points for DJCU2-Win."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import ctypes
+from pathlib import Path
+import sys
+from typing import Optional
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from djcu2.adapters import detect_all_sources, get_adapter
+from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.core.backup import BackupManager
+from djcu2.core.demo import create_demo_library
+from djcu2.core.model import (
+    ConversionOptions,
+    ConversionReport,
+    CueType,
+    FormatId,
+    Library,
+    NormalizationMode,
+    PathRemapRule,
+    PlaylistNode,
+    TargetResult,
+    Track,
+)
+from djcu2.gui.theme import COLORS, apply_dark_title_bar, apply_theme
+from djcu2.gui.usb_panel import DualUSBPanel
+from djcu2.gui.widgets import (
+    BackupManagerDialog,
+    ConversionReportDialog,
+    CuePadStrip,
+    CueTimelineWidget,
+    PathRemapDialog,
+    TargetCardWidget,
+    make_badge,
+)
+from djcu2.gui.worker import ConvertWorker, ScanWorker
+
+
+class _PlaceholderAdapter(BaseAdapter):
+    """Fallback adapter descriptor used only if a sibling adapter module is unavailable."""
+
+    def __init__(self, fmt: FormatId) -> None:
+        self.format_id = fmt
+        self.display_name = fmt.value.replace("_", " ").title()
+        self.description = "Adapter module unavailable"
+        self.capabilities = AdapterCapabilities(can_read=False, can_write=False)
+
+    def read(self, source_path: str) -> Library:
+        raise NotImplementedError(f"Adapter for {self.format_id.value} is not available.")
+
+    def write(
+        self,
+        library: Library,
+        target_path: str,
+        options: ConversionOptions,
+    ) -> TargetResult:
+        raise NotImplementedError(f"Adapter for {self.format_id.value} is not available.")
+
+
+def _safe_get_adapter(fmt: FormatId) -> BaseAdapter:
+    try:
+        return get_adapter(fmt)
+    except ModuleNotFoundError:
+        return _PlaceholderAdapter(fmt)
+
+
+def _resolve_app_icon_path() -> Optional[Path]:
+    """Return path to djcu2.ico in frozen PyInstaller bundle or source tree."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled = Path(meipass) / "djcu2" / "assets" / "djcu2.ico"
+            if bundled.is_file():
+                return bundled
+    local = Path(__file__).resolve().parent.parent / "assets" / "djcu2.ico"
+    return local if local.is_file() else None
+
+
+class MainWindow(QMainWindow):
+    """Dark-studio PySide6 main window for DJCU2-Win."""
+
+    scan_finished = Signal(object)
+    conversion_finished = Signal(object)
+
+    def __init__(
+        self,
+        backup_dir: Optional[str] = None,
+        auto_detect: bool = True,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._backup_dir = backup_dir
+        self._library: Optional[Library] = None
+        self._filtered_tracks: list[Track] = []
+        self._playlist_track_counts: dict[str, int] = {}
+        self._path_remaps: list[PathRemapRule] = []
+        self._scan_worker: Optional[ScanWorker] = None
+        self._convert_worker: Optional[ConvertWorker] = None
+        self._updating_tree = False
+
+        self.last_report: Optional[ConversionReport] = None
+        self.last_report_dialog: Optional[ConversionReportDialog] = None
+        self.show_report_dialog_on_complete: bool = True
+        self.target_cards: dict[FormatId, TargetCardWidget] = {}
+        self._detected_sources: dict[FormatId, list[str]] = {}
+
+        self.setWindowTitle("DJCU2-Win — DJ Conversion Utility 2")
+        icon_path = _resolve_app_icon_path()
+        if icon_path is not None:
+            self.setWindowIcon(QIcon(str(icon_path)))
+        self.resize(1280, 820)
+        self.setMinimumSize(1060, 680)
+        self.setAcceptDrops(True)
+
+        self._build_ui(auto_detect=auto_detect)
+        apply_theme(widget=self)
+
+        if auto_detect:
+            self.refresh_detected_sources()
+        self._update_summary()
+
+    def showEvent(self, event: object) -> None:
+        super().showEvent(event)  # type: ignore[arg-type]
+        apply_dark_title_bar(self)
+
+    def closeEvent(self, event: object) -> None:
+        for worker in (self._scan_worker, self._convert_worker):
+            if worker is not None and worker.isRunning():
+                worker.wait(5000)
+        if hasattr(self, "dual_usb_panel") and self.dual_usb_panel is not None:
+            self.dual_usb_panel.wait_for_worker(5000)
+        super().closeEvent(event)  # type: ignore[arg-type]
+
+    # ------------------------------------------------------------------
+    # Drag and Drop
+    # ------------------------------------------------------------------
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        local_path = urls[0].toLocalFile()
+        if not local_path:
+            return
+        self.source_path_edit.setText(local_path)
+        inferred = self._infer_format_from_path(local_path)
+        if inferred is not None:
+            self._set_source_format(inferred)
+        self.log_status(f"Dropped source path: {local_path}")
+        event.acceptProposedAction()
+
+    @staticmethod
+    def _infer_format_from_path(path: str) -> Optional[FormatId]:
+        lower = path.lower()
+        p = Path(path)
+        if p.is_dir():
+            if (
+                (p / "PIONEER" / "rekordbox" / "export.pdb").exists()
+                or (p / "PIONEER" / "rekordbox").exists()
+                or (p / "rekordbox" / "export.pdb").exists()
+                or (p / "export.pdb").exists()
+                or p.name.lower() == "pioneer"
+            ):
+                return FormatId.REKORDBOX_USB
+            if (p / "_Serato_").exists() or p.name.lower() == "_serato_":
+                return FormatId.SERATO
+            if (p / "Database2").exists() or (p / "m.db").exists():
+                return FormatId.ENGINE_DJ
+            return None
+        if p.name.lower() == "export.pdb" or lower.endswith(".pdb"):
+            return FormatId.REKORDBOX_USB
+        if lower.endswith(".nml"):
+            return FormatId.TRAKTOR_NML
+        if lower.endswith(".djcu"):
+            return FormatId.DJCU_ARCHIVE
+        if lower.endswith(".db"):
+            return FormatId.ENGINE_DJ
+        if lower.endswith(".xml"):
+            try:
+                head = Path(path).read_text(encoding="utf-8", errors="ignore")[:512]
+                if "DJ_PLAYLISTS" in head:
+                    return FormatId.REKORDBOX_XML
+                if "<VirtualDJ_Database" in head:
+                    return FormatId.VIRTUALDJ
+                if "<plist" in head:
+                    return FormatId.ITUNES_XML
+            except OSError:
+                pass
+            return FormatId.REKORDBOX_XML
+        return None
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+    def _build_ui(self, auto_detect: bool = True) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer_layout = QVBoxLayout(central)
+        outer_layout.setContentsMargins(8, 8, 8, 8)
+        outer_layout.setSpacing(6)
+
+        self.mode_tabs = QTabWidget()
+        self.mode_tabs.setDocumentMode(False)
+        self.mode_tabs.setStyleSheet(
+            f"""
+            QTabWidget::pane {{
+                border: none;
+                background-color: {COLORS["bg_root"]};
+                padding-top: 4px;
+            }}
+            QTabBar::tab {{
+                background-color: {COLORS["bg_panel"]};
+                color: {COLORS["text_secondary"]};
+                border: 1px solid {COLORS["border"]};
+                border-bottom: none;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                padding: 7px 16px;
+                margin-right: 4px;
+                font-weight: 600;
+            }}
+            QTabBar::tab:selected {{
+                background-color: {COLORS["bg_card"]};
+                color: {COLORS["accent"]};
+                border-color: {COLORS["accent"]};
+            }}
+            QTabBar::tab:hover:!selected {{
+                background-color: {COLORS["bg_hover"]};
+                color: {COLORS["text_primary"]};
+            }}
+            """
+        )
+
+        # Tab 0: Library Converter (existing full converter studio UI)
+        converter_tab = QWidget()
+        main_layout = QVBoxLayout(converter_tab)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(8)
+
+        main_layout.addWidget(self._build_top_source_bar())
+
+        # Body Splitter: Left (Playlists) | Center (Tracks + Inspector) | Right (Targets + Options)
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.setChildrenCollapsible(False)
+
+        self.main_splitter.addWidget(self._build_playlist_panel())
+        self.main_splitter.addWidget(self._build_center_browser())
+        self.main_splitter.addWidget(self._build_right_panel())
+        self.main_splitter.setStretchFactor(0, 1)
+        self.main_splitter.setStretchFactor(1, 3)
+        self.main_splitter.setStretchFactor(2, 2)
+        self.main_splitter.setSizes([225, 650, 385])
+
+        main_layout.addWidget(self.main_splitter, 1)
+        main_layout.addWidget(self._build_footer_bar())
+
+        # Tab 1: Dual USB (Rekordbox + Engine)
+        self.dual_usb_panel = DualUSBPanel(
+            backup_dir=self._backup_dir,
+            auto_detect=auto_detect,
+            parent=self,
+        )
+
+        self.mode_tabs.addTab(converter_tab, "Library Converter")
+        self.mode_tabs.addTab(self.dual_usb_panel, "Dual USB (Rekordbox + Engine)")
+        outer_layout.addWidget(self.mode_tabs, 1)
+
+    def _build_top_source_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("TopSourceBar")
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(6)
+
+        # Row 1: App title + detected Windows ecosystems chips + Load Demo Library
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        title = QLabel("DJCU2-Win")
+        title.setObjectName("TitleLabel")
+        top_row.addWidget(title)
+
+        sub = QLabel("Windows DJ Library Converter")
+        sub.setObjectName("MutedLabel")
+        top_row.addWidget(sub)
+
+        top_row.addSpacing(8)
+        self.detected_strip_layout = QHBoxLayout()
+        self.detected_strip_layout.setSpacing(5)
+        top_row.addLayout(self.detected_strip_layout)
+        top_row.addStretch()
+
+        self.detect_btn = QPushButton("Re-Detect")
+        self.detect_btn.setToolTip("Scan default Windows DJ library locations (read-only)")
+        self.detect_btn.clicked.connect(self.refresh_detected_sources)
+        top_row.addWidget(self.detect_btn)
+
+        self.load_demo_btn = QPushButton("Load Demo Library")
+        self.load_demo_btn.setProperty("variant", "secondary")
+        self.load_demo_btn.clicked.connect(self.load_demo_library)
+        top_row.addWidget(self.load_demo_btn)
+        layout.addLayout(top_row)
+
+        # Row 2: Format dropdown + Source Path + Browse + Scan
+        src_row = QHBoxLayout()
+        src_row.setSpacing(8)
+
+        src_row.addWidget(QLabel("Source Format:"))
+        self.source_format_combo = QComboBox()
+        self.source_format_combo.setMinimumWidth(185)
+        for fmt in FormatId:
+            adapter = _safe_get_adapter(fmt)
+            self.source_format_combo.addItem(adapter.display_name, fmt.value)
+        src_row.addWidget(self.source_format_combo)
+
+        src_row.addWidget(QLabel("Source Path:"))
+        self.source_path_edit = QLineEdit()
+        self.source_path_edit.setPlaceholderText(
+            "Select, paste, or drag-and-drop a DJ library file or folder..."
+        )
+        src_row.addWidget(self.source_path_edit, 1)
+
+        self.browse_source_btn = QPushButton("Browse...")
+        self.browse_source_btn.clicked.connect(self._on_browse_source)
+        src_row.addWidget(self.browse_source_btn)
+
+        self.scan_btn = QPushButton("Scan Library")
+        self.scan_btn.setProperty("variant", "primary")
+        self.scan_btn.clicked.connect(self.start_scan)
+        src_row.addWidget(self.scan_btn)
+
+        layout.addLayout(src_row)
+        return bar
+
+    def _build_playlist_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("InspectorPanel")
+        panel.setMinimumWidth(200)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        hdr = QLabel("Playlists & Crates")
+        hdr.setObjectName("SectionHeader")
+        layout.addWidget(hdr)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
+        self.select_all_playlists_btn = QPushButton("All")
+        self.select_all_playlists_btn.clicked.connect(self.select_all_playlists)
+        self.select_none_playlists_btn = QPushButton("None")
+        self.select_none_playlists_btn.clicked.connect(self.select_no_playlists)
+        self.invert_playlists_btn = QPushButton("Invert")
+        self.invert_playlists_btn.clicked.connect(self.invert_playlist_selection)
+        btn_row.addWidget(self.select_all_playlists_btn)
+        btn_row.addWidget(self.select_none_playlists_btn)
+        btn_row.addWidget(self.invert_playlists_btn)
+        layout.addLayout(btn_row)
+
+        self.playlist_tree = QTreeWidget()
+        self.playlist_tree.setHeaderLabels(["Playlist", "#"])
+        self.playlist_tree.setIndentation(14)
+        self.playlist_tree.header().setStretchLastSection(False)
+        self.playlist_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.playlist_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.playlist_tree.setColumnWidth(1, 34)
+        self.playlist_tree.itemChanged.connect(self._on_playlist_item_changed)
+        layout.addWidget(self.playlist_tree, 1)
+
+        return panel
+
+    def _build_center_browser(self) -> QWidget:
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+
+        # Top: Search + Track Table
+        table_container = QFrame()
+        table_container.setObjectName("InspectorPanel")
+        t_layout = QVBoxLayout(table_container)
+        t_layout.setContentsMargins(8, 8, 8, 8)
+        t_layout.setSpacing(6)
+
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
+        self.track_search_edit = QLineEdit()
+        self.track_search_edit.setPlaceholderText("Filter tracks by title, artist, genre, key, or BPM...")
+        self.track_search_edit.setClearButtonEnabled(True)
+        self.track_search_edit.textChanged.connect(self._refresh_track_table)
+        search_row.addWidget(self.track_search_edit, 1)
+
+        self.track_count_label = QLabel("0 tracks")
+        self.track_count_label.setObjectName("BadgeLabel")
+        search_row.addWidget(self.track_count_label)
+        t_layout.addLayout(search_row)
+
+        self.track_table = QTableWidget(0, 8)
+        self.track_table.setHorizontalHeaderLabels([
+            "Title",
+            "Artist",
+            "BPM",
+            "Key",
+            "Cues",
+            "Beatgrid",
+            "Rating",
+            "Lists",
+        ])
+        hdr = self.track_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for col in (2, 3, 4, 5, 6, 7):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.track_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.track_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.track_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.track_table.setAlternatingRowColors(True)
+        self.track_table.itemSelectionChanged.connect(self._on_track_selection_changed)
+        t_layout.addWidget(self.track_table, 1)
+
+        splitter.addWidget(table_container)
+
+        # Bottom: Track Cue & Beatgrid Inspector
+        inspector = QFrame()
+        inspector.setObjectName("InspectorPanel")
+        i_layout = QVBoxLayout(inspector)
+        i_layout.setContentsMargins(10, 8, 10, 8)
+        i_layout.setSpacing(6)
+
+        insp_hdr = QHBoxLayout()
+        title_lbl = QLabel("Cue & Grid Inspector")
+        title_lbl.setObjectName("SectionHeader")
+        insp_hdr.addWidget(title_lbl)
+
+        self.inspector_track_label = QLabel("No track selected")
+        self.inspector_track_label.setStyleSheet("font-weight: 600; color: #E2E8F0;")
+        insp_hdr.addWidget(self.inspector_track_label, 1)
+
+        self.inspector_meta_badge = make_badge("— BPM  •  —")
+        insp_hdr.addWidget(self.inspector_meta_badge)
+
+        self.inspector_grid_badge = make_badge("No Grid")
+        insp_hdr.addWidget(self.inspector_grid_badge)
+        i_layout.addLayout(insp_hdr)
+
+        self.cue_pad_strip = CuePadStrip(self)
+        self.cue_timeline = CueTimelineWidget(self)
+        self.cue_pad_strip.cue_clicked.connect(self.cue_timeline.set_selected_cue)
+
+        i_layout.addWidget(self.cue_pad_strip)
+        i_layout.addWidget(self.cue_timeline)
+
+        splitter.addWidget(inspector)
+        splitter.setSizes([380, 210])
+        return splitter
+
+    def _build_right_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("OptionsPanel")
+        panel.setMinimumWidth(365)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(6, 8, 6, 8)
+        outer.setSpacing(6)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(4, 2, 6, 4)
+        layout.setSpacing(8)
+
+        # Target Ecosystem Cards
+        targets_hdr = QLabel(f"Target DJ Ecosystems ({len(FormatId)} Formats)")
+        targets_hdr.setObjectName("SectionHeader")
+        layout.addWidget(targets_hdr)
+
+        for fmt in FormatId:
+            adapter = _safe_get_adapter(fmt)
+            card = TargetCardWidget(adapter, adapter.default_export_path(), self)
+            card.toggled.connect(lambda _checked: self._update_summary())
+            card.path_changed.connect(lambda _txt: self._update_summary())
+            self.target_cards[fmt] = card
+            layout.addWidget(card)
+
+        # Conversion Options
+        opts_box = QGroupBox("Conversion Options")
+        opts_layout = QVBoxLayout(opts_box)
+        opts_layout.setSpacing(6)
+
+        self.incremental_merge_chk = QCheckBox("Incremental Merge (preserve existing targets)")
+        self.incremental_merge_chk.setChecked(True)
+        opts_layout.addWidget(self.incremental_merge_chk)
+
+        toggles_grid = QGridLayout()
+        toggles_grid.setSpacing(4)
+        self.include_hot_cues_chk = QCheckBox("Hot Cues")
+        self.include_hot_cues_chk.setChecked(True)
+        self.include_memory_cues_chk = QCheckBox("Memory Cues")
+        self.include_memory_cues_chk.setChecked(True)
+        self.include_loops_chk = QCheckBox("Loops")
+        self.include_loops_chk.setChecked(True)
+        self.include_beatgrids_chk = QCheckBox("Beatgrids")
+        self.include_beatgrids_chk.setChecked(True)
+        self.include_colors_chk = QCheckBox("Colors")
+        self.include_colors_chk.setChecked(True)
+        self.include_ratings_chk = QCheckBox("Ratings / Plays")
+        self.include_ratings_chk.setChecked(True)
+        self.include_playlists_chk = QCheckBox("Playlists")
+        self.include_playlists_chk.setChecked(True)
+
+        toggles_grid.addWidget(self.include_hot_cues_chk, 0, 0)
+        toggles_grid.addWidget(self.include_memory_cues_chk, 0, 1)
+        toggles_grid.addWidget(self.include_loops_chk, 1, 0)
+        toggles_grid.addWidget(self.include_beatgrids_chk, 1, 1)
+        toggles_grid.addWidget(self.include_colors_chk, 2, 0)
+        toggles_grid.addWidget(self.include_ratings_chk, 2, 1)
+        toggles_grid.addWidget(self.include_playlists_chk, 3, 0)
+        opts_layout.addLayout(toggles_grid)
+
+        key_row = QHBoxLayout()
+        key_row.addWidget(QLabel("Key Format:"))
+        self.key_format_combo = QComboBox()
+        self.key_format_combo.addItem("Camelot (8A)", "camelot")
+        self.key_format_combo.addItem("Open Key (1m)", "open_key")
+        self.key_format_combo.addItem("Musical (Am)", "musical")
+        key_row.addWidget(self.key_format_combo, 1)
+        opts_layout.addLayout(key_row)
+
+        self.enrich_mik_chk = QCheckBox("Enrich with Mixed In Key tags")
+        self.enrich_mik_chk.setChecked(False)
+        opts_layout.addWidget(self.enrich_mik_chk)
+
+        offset_row = QHBoxLayout()
+        offset_row.addWidget(QLabel("MP3 Cue Offset:"))
+        self.cue_offset_spin = QDoubleSpinBox()
+        self.cue_offset_spin.setRange(-250.0, 250.0)
+        self.cue_offset_spin.setSingleStep(1.0)
+        self.cue_offset_spin.setDecimals(1)
+        self.cue_offset_spin.setSuffix(" ms")
+        self.cue_offset_spin.setValue(0.0)
+        offset_row.addWidget(self.cue_offset_spin, 1)
+        opts_layout.addLayout(offset_row)
+
+        norm_row = QHBoxLayout()
+        norm_row.addWidget(QLabel("Normalize:"))
+        self.norm_mode_combo = QComboBox()
+        self.norm_mode_combo.addItem("Off", NormalizationMode.OFF.value)
+        self.norm_mode_combo.addItem("Metadata Only (Non-Destructive)", NormalizationMode.METADATA.value)
+        self.norm_mode_combo.addItem("Audio Copies (Two-Pass LUFS)", NormalizationMode.AUDIO.value)
+        self.norm_mode_combo.addItem("Both (Metadata + Audio)", NormalizationMode.BOTH.value)
+        self.norm_mode_combo.currentIndexChanged.connect(self._on_norm_mode_changed)
+        norm_row.addWidget(self.norm_mode_combo, 1)
+        opts_layout.addLayout(norm_row)
+
+        lufs_row = QHBoxLayout()
+        lufs_row.addWidget(QLabel("Target LUFS:"))
+        self.target_lufs_spin = QDoubleSpinBox()
+        self.target_lufs_spin.setRange(-24.0, -5.0)
+        self.target_lufs_spin.setSingleStep(0.5)
+        self.target_lufs_spin.setDecimals(1)
+        self.target_lufs_spin.setSuffix(" LUFS")
+        self.target_lufs_spin.setValue(-9.0)
+        lufs_row.addWidget(self.target_lufs_spin, 1)
+        lufs_row.addWidget(QLabel("Peak:"))
+        self.true_peak_spin = QDoubleSpinBox()
+        self.true_peak_spin.setRange(-6.0, 0.0)
+        self.true_peak_spin.setSingleStep(0.1)
+        self.true_peak_spin.setDecimals(1)
+        self.true_peak_spin.setSuffix(" dBTP")
+        self.true_peak_spin.setValue(-1.0)
+        lufs_row.addWidget(self.true_peak_spin, 1)
+        opts_layout.addLayout(lufs_row)
+
+        self.write_replaygain_chk = QCheckBox("Write ReplayGain tags (non-destructive copies)")
+        self.write_replaygain_chk.setChecked(False)
+        opts_layout.addWidget(self.write_replaygain_chk)
+
+        norm_dir_row = QHBoxLayout()
+        self.norm_audio_dir_edit = QLineEdit()
+        self.norm_audio_dir_edit.setPlaceholderText("Normalized audio folder (optional; keeps originals safe)")
+        self.norm_audio_dir_btn = QPushButton("Browse...")
+        self.norm_audio_dir_btn.clicked.connect(self._browse_norm_audio_dir)
+        norm_dir_row.addWidget(self.norm_audio_dir_edit, 1)
+        norm_dir_row.addWidget(self.norm_audio_dir_btn)
+        opts_layout.addLayout(norm_dir_row)
+        self._on_norm_mode_changed()
+
+        remap_row = QHBoxLayout()
+        self.path_remap_btn = QPushButton("Path Remap Rules (0)...")
+        self.path_remap_btn.clicked.connect(self._open_path_remap_dialog)
+        remap_row.addWidget(self.path_remap_btn)
+        opts_layout.addLayout(remap_row)
+
+        backup_row = QHBoxLayout()
+        self.auto_backup_chk = QCheckBox("Auto-Backup")
+        self.auto_backup_chk.setChecked(True)
+        self.backup_manager_btn = QPushButton("Backup Manager...")
+        self.backup_manager_btn.clicked.connect(self._open_backup_manager)
+        backup_row.addWidget(self.auto_backup_chk)
+        backup_row.addWidget(self.backup_manager_btn)
+        opts_layout.addLayout(backup_row)
+
+        layout.addWidget(opts_box)
+        layout.addStretch()
+
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+        return panel
+
+    def _build_footer_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("FooterBar")
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+
+        self.selection_summary_label = QLabel("No library loaded")
+        self.selection_summary_label.setStyleSheet("font-weight: 600; color: #CBD5E1;")
+        top_row.addWidget(self.selection_summary_label, 1)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFixedWidth(210)
+        top_row.addWidget(self.progress_bar)
+
+        self.dry_run_btn = QPushButton("Dry-Run Preview")
+        self.dry_run_btn.setProperty("variant", "secondary")
+        self.dry_run_btn.clicked.connect(lambda: self.start_conversion(dry_run=True))
+        top_row.addWidget(self.dry_run_btn)
+
+        self.convert_btn = QPushButton("Convert Selected Targets")
+        self.convert_btn.setProperty("variant", "primary")
+        self.convert_btn.clicked.connect(lambda: self.start_conversion(dry_run=False))
+        top_row.addWidget(self.convert_btn)
+
+        layout.addLayout(top_row)
+
+        self.status_log = QPlainTextEdit()
+        self.status_log.setReadOnly(True)
+        self.status_log.setMaximumHeight(64)
+        self.status_log.setPlaceholderText("Status log...")
+        layout.addWidget(self.status_log)
+
+        return bar
+
+    # ------------------------------------------------------------------
+    # Source Detection, Loading, and Scanning
+    # ------------------------------------------------------------------
+    def log_status(self, message: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        self.status_log.appendPlainText(f"[{stamp}] {message}")
+
+    def refresh_detected_sources(self) -> None:
+        while self.detected_strip_layout.count():
+            item = self.detected_strip_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        try:
+            self._detected_sources = detect_all_sources()
+        except Exception:
+            self._detected_sources = {}
+
+        found_any = False
+        for fmt, paths in self._detected_sources.items():
+            if not paths:
+                continue
+            found_any = True
+            adapter = _safe_get_adapter(fmt)
+            chip = QPushButton(f"{adapter.display_name} ({len(paths)})")
+            chip.setProperty("variant", "chip")
+            chip.setProperty("detected", "true")
+            chip.setToolTip(f"Click to select detected {adapter.display_name}:\n{paths[0]}")
+            chip.clicked.connect(
+                lambda _checked=False, f=fmt, p=paths[0]: self._select_detected_source(f, p)
+            )
+            self.detected_strip_layout.addWidget(chip)
+
+        if not found_any:
+            lbl = make_badge("No local DJ libraries auto-detected")
+            self.detected_strip_layout.addWidget(lbl)
+
+    def _current_source_format(self) -> FormatId:
+        raw = self.source_format_combo.currentData()
+        if isinstance(raw, FormatId):
+            return raw
+        return FormatId(str(raw))
+
+    def _set_source_format(self, fmt: FormatId) -> None:
+        idx = self.source_format_combo.findData(fmt.value)
+        if idx >= 0:
+            self.source_format_combo.setCurrentIndex(idx)
+
+    def _select_detected_source(self, fmt: FormatId, path: str) -> None:
+        self._set_source_format(fmt)
+        self.source_path_edit.setText(path)
+        self.log_status(f"Selected detected {fmt.value}: {path}")
+
+    def _on_browse_source(self) -> None:
+        fmt = self._current_source_format()
+        adapter = _safe_get_adapter(fmt)
+        start_dir = str(Path.home())
+        if adapter.capabilities.is_directory_target:
+            chosen = QFileDialog.getExistingDirectory(
+                self, f"Select {adapter.display_name} Source Directory", start_dir
+            )
+        else:
+            ext = adapter.capabilities.default_extension or ""
+            flt = f"{adapter.display_name} (*{ext});;All Files (*.*)" if ext else "All Files (*.*)"
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, f"Select {adapter.display_name} Source File", start_dir, flt
+            )
+        if chosen:
+            self.source_path_edit.setText(chosen)
+
+    def load_demo_library(self) -> Library:
+        """Load the built-in 12-track demo library into the source browser."""
+        lib = create_demo_library()
+        self.set_library(lib)
+        self._set_source_format(lib.source_format)
+        self.source_path_edit.setText(lib.source_path)
+        self.log_status(
+            f"Loaded built-in Demo Library ({len(lib.tracks)} tracks, "
+            f"{sum(1 for _ in lib.root_playlist.iter_playlists())} playlists)."
+        )
+        return lib
+
+    def start_scan(self) -> None:
+        """Scan the selected source path asynchronously via ScanWorker."""
+        fmt = self._current_source_format()
+        path = self.source_path_edit.text().strip()
+        if not path:
+            QMessageBox.warning(self, "Source Required", "Specify a source path or load the Demo Library.")
+            return
+        if self._scan_worker is not None and self._scan_worker.isRunning():
+            return
+
+        self.scan_btn.setEnabled(False)
+        self.progress_bar.setRange(0, 0)
+        self.log_status(f"Scanning {fmt.value}: {path}")
+
+        worker = ScanWorker(fmt, path, self)
+        worker.progress_message.connect(self.log_status)
+        worker.finished_library.connect(self._on_scan_finished)
+        worker.failed.connect(self._on_scan_failed)
+        self._scan_worker = worker
+        worker.start()
+
+    def _on_scan_finished(self, library: Library) -> None:
+        self.scan_btn.setEnabled(True)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        self.set_library(library)
+        self.log_status(f"Scan complete: {len(library.tracks)} tracks loaded.")
+        self.scan_finished.emit(library)
+
+    def _on_scan_failed(self, error_msg: str) -> None:
+        self.scan_btn.setEnabled(True)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.log_status(f"Scan failed: {error_msg}")
+        QMessageBox.critical(self, "Scan Failed", error_msg)
+
+    # ------------------------------------------------------------------
+    # Library Display, Playlist Filtering & Track Inspector
+    # ------------------------------------------------------------------
+    def set_library(self, library: Library) -> None:
+        """Bind a canonical Library to the Playlist Tree, Track Table, and Inspector."""
+        self._library = library
+        self._playlist_track_counts = self._compute_track_playlist_counts(library)
+        self._populate_playlist_tree(library)
+        self._refresh_track_table()
+        if self.track_table.rowCount() > 0:
+            self.track_table.selectRow(0)
+        else:
+            self._update_inspector(None)
+        self._update_summary()
+        self._sync_usb_panel_library()
+
+    def _sync_usb_panel_library(self) -> None:
+        if not hasattr(self, "dual_usb_panel") or self.dual_usb_panel is None:
+            return
+        total_pl = (
+            sum(1 for _ in self._library.root_playlist.iter_playlists())
+            if self._library is not None
+            else 0
+        )
+        self.dual_usb_panel.set_source_library(
+            self._library,
+            selected_playlists=self.get_selected_playlist_paths(),
+            total_playlists=total_pl,
+        )
+
+    def _sync_usb_panel_playlists(self) -> None:
+        if not hasattr(self, "dual_usb_panel") or self.dual_usb_panel is None:
+            return
+        total_pl = (
+            sum(1 for _ in self._library.root_playlist.iter_playlists())
+            if self._library is not None
+            else 0
+        )
+        self.dual_usb_panel.set_selected_playlists(
+            self.get_selected_playlist_paths(),
+            total_playlists=total_pl,
+        )
+
+    @staticmethod
+    def _compute_track_playlist_counts(library: Library) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for _path, node in library.root_playlist.iter_playlists():
+            for tid in node.track_ids:
+                counts[tid] = counts.get(tid, 0) + 1
+        return counts
+
+    def _populate_playlist_tree(self, library: Library) -> None:
+        self._updating_tree = True
+        self.playlist_tree.clear()
+
+        def _add_node(node: PlaylistNode, parent_item: Optional[QTreeWidgetItem], prefix: str) -> None:
+            cur_path = f"{prefix}/{node.name}" if prefix else node.name
+            count_str = "" if node.is_folder else str(len(node.track_ids))
+            item = QTreeWidgetItem([node.name, count_str])
+            item.setData(0, Qt.ItemDataRole.UserRole, cur_path)
+            item.setData(0, Qt.ItemDataRole.UserRole + 1, node.is_folder)
+            if not node.is_folder:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(0, Qt.CheckState.Checked)
+            else:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsAutoTristate)
+                item.setCheckState(0, Qt.CheckState.Checked)
+
+            if parent_item is None:
+                self.playlist_tree.addTopLevelItem(item)
+            else:
+                parent_item.addChild(item)
+
+            for child in node.children:
+                _add_node(child, item, cur_path)
+
+        for child in library.root_playlist.children:
+            _add_node(child, None, "")
+
+        self.playlist_tree.expandAll()
+        self._updating_tree = False
+
+    def _iter_playlist_items(self) -> list[QTreeWidgetItem]:
+        items: list[QTreeWidgetItem] = []
+
+        def _walk(item: QTreeWidgetItem) -> None:
+            items.append(item)
+            for i in range(item.childCount()):
+                _walk(item.child(i))
+
+        for i in range(self.playlist_tree.topLevelItemCount()):
+            _walk(self.playlist_tree.topLevelItem(i))
+        return items
+
+    def select_all_playlists(self) -> None:
+        self._set_all_playlists_check_state(Qt.CheckState.Checked)
+
+    def select_no_playlists(self) -> None:
+        self._set_all_playlists_check_state(Qt.CheckState.Unchecked)
+
+    def invert_playlist_selection(self) -> None:
+        self._updating_tree = True
+        for item in self._iter_playlist_items():
+            is_folder = bool(item.data(0, Qt.ItemDataRole.UserRole + 1))
+            if not is_folder:
+                new_state = (
+                    Qt.CheckState.Unchecked
+                    if item.checkState(0) == Qt.CheckState.Checked
+                    else Qt.CheckState.Checked
+                )
+                item.setCheckState(0, new_state)
+        self._updating_tree = False
+        self._refresh_track_table()
+        self._update_summary()
+        self._sync_usb_panel_playlists()
+
+    def _set_all_playlists_check_state(self, state: Qt.CheckState) -> None:
+        self._updating_tree = True
+        for item in self._iter_playlist_items():
+            is_folder = bool(item.data(0, Qt.ItemDataRole.UserRole + 1))
+            if not is_folder:
+                item.setCheckState(0, state)
+        self._updating_tree = False
+        self._refresh_track_table()
+        self._update_summary()
+        self._sync_usb_panel_playlists()
+
+    def _on_playlist_item_changed(self, _item: QTreeWidgetItem, _column: int) -> None:
+        if self._updating_tree:
+            return
+        self._refresh_track_table()
+        self._update_summary()
+        self._sync_usb_panel_playlists()
+
+    def get_selected_playlist_paths(self) -> list[str]:
+        """Return slash-paths of all checked leaf playlists."""
+        selected: list[str] = []
+        for item in self._iter_playlist_items():
+            is_folder = bool(item.data(0, Qt.ItemDataRole.UserRole + 1))
+            if not is_folder and item.checkState(0) == Qt.CheckState.Checked:
+                path = item.data(0, Qt.ItemDataRole.UserRole)
+                if path:
+                    selected.append(str(path))
+        return selected
+
+    def _visible_library(self) -> Optional[Library]:
+        if self._library is None:
+            return None
+        all_playlists = [p for p, _ in self._library.root_playlist.iter_playlists()]
+        if not all_playlists:
+            return self._library
+        selected = set(self.get_selected_playlist_paths())
+        if len(selected) == len(all_playlists):
+            return self._library
+        return self._library.filter_by_playlists(selected)
+
+    def _refresh_track_table(self) -> None:
+        self.track_table.setRowCount(0)
+        self._filtered_tracks = []
+        vis_lib = self._visible_library()
+        if vis_lib is None:
+            self.track_count_label.setText("0 tracks")
+            self._update_inspector(None)
+            return
+
+        query = self.track_search_edit.text().strip().lower()
+        for track in vis_lib.tracks.values():
+            if query:
+                haystack = " ".join([
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.genre,
+                    track.musical_key,
+                    f"{track.bpm:.1f}" if track.bpm else "",
+                ]).lower()
+                if query not in haystack:
+                    continue
+            self._filtered_tracks.append(track)
+
+        for track in self._filtered_tracks:
+            row = self.track_table.rowCount()
+            self.track_table.insertRow(row)
+
+            hot_n = sum(1 for c in track.cues if c.cue_type == CueType.HOT_CUE)
+            mem_n = sum(1 for c in track.cues if c.cue_type == CueType.MEMORY_CUE)
+            loop_n = sum(1 for c in track.cues if c.cue_type == CueType.LOOP or c.is_loop)
+            cue_summary = f"{hot_n}H · {mem_n}M · {loop_n}L"
+
+            if not track.beatgrid.markers:
+                grid_text = "None"
+                grid_color = QColor(COLORS["text_muted"])
+            elif track.beatgrid.is_dynamic:
+                grid_text = f"Dynamic ({len(track.beatgrid.markers)})"
+                grid_color = QColor(COLORS["dynamic_grid"])
+            else:
+                grid_text = "Static"
+                grid_color = QColor(COLORS["static_grid"])
+
+            rating_text = ("★" * max(0, min(5, track.rating))) if track.rating > 0 else "—"
+            pl_count = self._playlist_track_counts.get(track.track_id, 0)
+
+            title_item = QTableWidgetItem(track.title or Path(track.file_path).stem)
+            title_item.setData(Qt.ItemDataRole.UserRole, track.track_id)
+            self.track_table.setItem(row, 0, title_item)
+            self.track_table.setItem(row, 1, QTableWidgetItem(track.artist))
+            self.track_table.setItem(
+                row, 2, QTableWidgetItem(f"{track.bpm:.1f}" if track.bpm else "—")
+            )
+            self.track_table.setItem(row, 3, QTableWidgetItem(track.musical_key or "—"))
+            self.track_table.setItem(row, 4, QTableWidgetItem(cue_summary))
+
+            grid_item = QTableWidgetItem(grid_text)
+            grid_item.setForeground(grid_color)
+            self.track_table.setItem(row, 5, grid_item)
+
+            rating_item = QTableWidgetItem(rating_text)
+            if track.rating > 0:
+                rating_item.setForeground(QColor(COLORS["warning"]))
+            self.track_table.setItem(row, 6, rating_item)
+            self.track_table.setItem(row, 7, QTableWidgetItem(str(pl_count)))
+
+        self.track_count_label.setText(
+            f"{len(self._filtered_tracks)} / {len(self._library.tracks)} tracks"
+        )
+        if self._filtered_tracks:
+            self.track_table.selectRow(0)
+        else:
+            self._update_inspector(None)
+
+    def _on_track_selection_changed(self) -> None:
+        rows = self.track_table.selectionModel().selectedRows()
+        if not rows:
+            self._update_inspector(None)
+            return
+        row = rows[0].row()
+        if 0 <= row < len(self._filtered_tracks):
+            self._update_inspector(self._filtered_tracks[row])
+
+    def _update_inspector(self, track: Optional[Track]) -> None:
+        self.cue_pad_strip.set_track(track)
+        self.cue_timeline.set_track(track)
+        if track is None:
+            self.inspector_track_label.setText("No track selected")
+            self.inspector_track_label.setToolTip("")
+            self.inspector_meta_badge.setText("— BPM  •  —")
+            self.inspector_grid_badge.setText("No Grid")
+            self.inspector_grid_badge.setProperty("tone", "")
+        else:
+            bpm_txt = f"{track.bpm:.1f} BPM" if track.bpm else "No BPM"
+            key_txt = track.musical_key or "No Key"
+            full_title = f"{track.artist} — {track.title}" if track.artist else track.title
+            display_title = full_title if len(full_title) <= 32 else full_title[:31] + "…"
+            self.inspector_track_label.setText(display_title)
+            self.inspector_track_label.setToolTip(full_title)
+            self.inspector_meta_badge.setText(f"{bpm_txt}  •  {key_txt}")
+            if track.beatgrid.is_dynamic:
+                self.inspector_grid_badge.setText(f"Dynamic Grid ({len(track.beatgrid.markers)} anchors)")
+                self.inspector_grid_badge.setProperty("tone", "dynamic")
+            elif track.beatgrid.markers:
+                self.inspector_grid_badge.setText("Static Grid")
+                self.inspector_grid_badge.setProperty("tone", "accent")
+            else:
+                self.inspector_grid_badge.setText("No Grid")
+                self.inspector_grid_badge.setProperty("tone", "")
+        self.inspector_grid_badge.style().unpolish(self.inspector_grid_badge)
+        self.inspector_grid_badge.style().polish(self.inspector_grid_badge)
+
+    # ------------------------------------------------------------------
+    # Options & Dialogs
+    # ------------------------------------------------------------------
+    def _open_path_remap_dialog(self) -> None:
+        dlg = PathRemapDialog(self._path_remaps, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._path_remaps = dlg.get_rules()
+            self.path_remap_btn.setText(f"Path Remap Rules ({len(self._path_remaps)})...")
+
+    def _open_backup_manager(self) -> BackupManagerDialog:
+        mgr = BackupManager(self._backup_dir)
+        dlg = BackupManagerDialog(mgr, self)
+        dlg.exec()
+        return dlg
+
+    def get_selected_targets(self) -> list[tuple[FormatId, str]]:
+        """Return (FormatId, output_path) pairs for all checked target cards."""
+        targets: list[tuple[FormatId, str]] = []
+        for fmt, card in self.target_cards.items():
+            if card.is_selected():
+                path = card.target_path()
+                if path:
+                    targets.append((fmt, path))
+        return targets
+
+    def build_conversion_options(self, dry_run: bool = False) -> ConversionOptions:
+        """Assemble ConversionOptions from current UI controls."""
+        selected_playlists: Optional[list[str]] = None
+        if self._library is not None:
+            all_pl = [p for p, _ in self._library.root_playlist.iter_playlists()]
+            if all_pl:
+                checked = self.get_selected_playlist_paths()
+                if len(checked) < len(all_pl):
+                    selected_playlists = checked
+
+        return ConversionOptions(
+            selected_playlists=selected_playlists,
+            incremental_merge=self.incremental_merge_chk.isChecked(),
+            include_hot_cues=self.include_hot_cues_chk.isChecked(),
+            include_memory_cues=self.include_memory_cues_chk.isChecked(),
+            include_loops=self.include_loops_chk.isChecked(),
+            include_beatgrids=self.include_beatgrids_chk.isChecked(),
+            include_colors=self.include_colors_chk.isChecked(),
+            include_ratings_plays=self.include_ratings_chk.isChecked(),
+            include_playlists=self.include_playlists_chk.isChecked(),
+            key_format=str(self.key_format_combo.currentData() or "camelot"),
+            enrich_mixed_in_key=self.enrich_mik_chk.isChecked(),
+            cue_offset_ms=float(self.cue_offset_spin.value()),
+            path_remaps=list(self._path_remaps),
+            create_backup=self.auto_backup_chk.isChecked(),
+            backup_dir=self._backup_dir,
+            dry_run=dry_run,
+            normalization_mode=NormalizationMode(
+                str(self.norm_mode_combo.currentData() or NormalizationMode.OFF.value)
+            ),
+            target_lufs=float(self.target_lufs_spin.value()),
+            true_peak_dbtp=float(self.true_peak_spin.value()),
+            write_replaygain_tags=self.write_replaygain_chk.isChecked(),
+            normalized_audio_dir=self.norm_audio_dir_edit.text().strip() or None,
+        )
+
+    def _on_norm_mode_changed(self) -> None:
+        mode = NormalizationMode(
+            str(self.norm_mode_combo.currentData() or NormalizationMode.OFF.value)
+        )
+        active = mode != NormalizationMode.OFF
+        audio_active = mode in (NormalizationMode.AUDIO, NormalizationMode.BOTH)
+        self.target_lufs_spin.setEnabled(active)
+        self.true_peak_spin.setEnabled(active)
+        self.write_replaygain_chk.setEnabled(active)
+        self.norm_audio_dir_edit.setEnabled(audio_active)
+        self.norm_audio_dir_btn.setEnabled(audio_active)
+
+    def _browse_norm_audio_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Select Output Folder for Normalized Audio Copies"
+        )
+        if chosen:
+            self.norm_audio_dir_edit.setText(chosen)
+
+    def _update_summary(self) -> None:
+        targets = self.get_selected_targets()
+        if self._library is None:
+            self.selection_summary_label.setText(
+                f"No library loaded  •  {len(targets)} target(s) selected"
+            )
+            return
+        vis = self._visible_library()
+        track_n = len(vis.tracks) if vis else 0
+        pl_n = len(self.get_selected_playlist_paths())
+        self.selection_summary_label.setText(
+            f"{track_n} track(s)  •  {pl_n} playlist(s)  •  {len(targets)} target(s) selected"
+        )
+
+    # ------------------------------------------------------------------
+    # Conversion Execution
+    # ------------------------------------------------------------------
+    def start_conversion(self, dry_run: bool = False) -> Optional[ConvertWorker]:
+        """Run multi-target conversion (or dry-run preview) in ConvertWorker."""
+        targets = self.get_selected_targets()
+        if not targets:
+            QMessageBox.warning(
+                self, "No Targets Selected", "Check at least one target DJ format before converting."
+            )
+            return None
+
+        source_fmt = self._current_source_format()
+        source_path = self.source_path_edit.text().strip()
+        if self._library is None and not source_path:
+            QMessageBox.warning(
+                self, "No Source Library", "Load the Demo Library or scan a source library first."
+            )
+            return None
+
+        if self._convert_worker is not None and self._convert_worker.isRunning():
+            return None
+
+        for card in self.target_cards.values():
+            card.reset_status()
+
+        options = self.build_conversion_options(dry_run=dry_run)
+        self.convert_btn.setEnabled(False)
+        self.dry_run_btn.setEnabled(False)
+        self.progress_bar.setRange(0, max(1, len(targets)))
+        self.progress_bar.setValue(0)
+        mode_str = "Dry-Run Preview" if dry_run else "Conversion"
+        self.log_status(f"Starting {mode_str} across {len(targets)} target(s)...")
+
+        worker = ConvertWorker(
+            source_format=source_fmt,
+            source_path=source_path,
+            targets=targets,
+            options=options,
+            source_library=self._library,
+            parent=self,
+        )
+        worker.progress_updated.connect(self._on_convert_progress)
+        worker.finished_report.connect(self._on_convert_finished)
+        worker.failed.connect(self._on_convert_failed)
+        self._convert_worker = worker
+        worker.start()
+        return worker
+
+    def _on_convert_progress(self, current: int, total: int, message: str) -> None:
+        self.progress_bar.setRange(0, max(1, total))
+        self.progress_bar.setValue(current)
+        self.log_status(message)
+
+    def _on_convert_finished(self, report: ConversionReport) -> None:
+        self.convert_btn.setEnabled(True)
+        self.dry_run_btn.setEnabled(True)
+        self.progress_bar.setValue(self.progress_bar.maximum())
+        self.last_report = report
+
+        for res in report.results:
+            card = self.target_cards.get(res.target_format)
+            if card is not None:
+                card.set_result(res)
+
+        ok_n = sum(1 for r in report.results if r.success)
+        self.log_status(
+            f"Finished: {ok_n}/{len(report.results)} target(s) succeeded "
+            f"({report.selected_tracks} tracks processed)."
+        )
+        self.conversion_finished.emit(report)
+
+        if self.show_report_dialog_on_complete:
+            dlg = ConversionReportDialog(report, self)
+            self.last_report_dialog = dlg
+            dlg.show()
+
+    def _on_convert_failed(self, error_msg: str) -> None:
+        self.convert_btn.setEnabled(True)
+        self.dry_run_btn.setEnabled(True)
+        self.log_status(f"Conversion error: {error_msg}")
+        QMessageBox.critical(self, "Conversion Failed", error_msg)
+
+
+def launch_gui(
+    source_path: Optional[str] = None,
+    source_format: Optional[str] = None,
+    load_demo: bool = False,
+) -> int:
+    """Launch the DJCU2-Win PySide6 application."""
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DJCU2Win.App.2.0")
+        except Exception:
+            pass
+    app = QApplication.instance()
+    owns_app = app is None
+    if app is None:
+        app = QApplication(sys.argv)
+    apply_theme(app)
+    icon_path = _resolve_app_icon_path()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
+
+    window = MainWindow()
+    if load_demo:
+        window.load_demo_library()
+    elif source_path:
+        window.source_path_edit.setText(source_path)
+        if source_format:
+            try:
+                fmt = FormatId(source_format)
+                window._set_source_format(fmt)
+            except ValueError:
+                pass
+
+    window.show()
+    if owns_app:
+        return app.exec()
+    return 0
+
+
+def main() -> int:
+    """Entry point for CLI and python -m djcu2 gui."""
+    return launch_gui()

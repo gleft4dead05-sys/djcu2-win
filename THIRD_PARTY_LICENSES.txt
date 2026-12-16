@@ -1,0 +1,27 @@
+DJCU2-Win Third-Party Software Notices
+=======================================
+
+The standalone Windows x64 distribution of DJCU2-Win bundles the following
+third-party software components inside the `_internal\` runtime directory:
+
+1. Python 3.12 Runtime
+   - License: Python Software Foundation License Agreement (PSF-2.0)
+   - Website: https://www.python.org/
+
+2. PySide6 / Qt for Python & Qt6 Libraries
+   - License: GNU Lesser General Public License v3.0 (LGPL-3.0)
+   - Website: https://doc.qt.io/qtforpython-6/
+
+3. mutagen
+   - License: GNU General Public License v2.0 (GPL-2.0)
+   - Website: https://github.com/quodlibet/mutagen
+
+4. imageio-ffmpeg & Bundled FFmpeg Binary
+   - imageio-ffmpeg wrapper: BSD 2-Clause License
+   - Website: https://github.com/imageio/imageio-ffmpeg
+   - FFmpeg binary (`ffmpeg-win-x86_64-v9.0.2.exe`): GNU LGPL / GPL
+   - Website: https://ffmpeg.org/
+
+5. PyInstaller Bootloader
+   - License: GNU General Public License v2.0 with PyInstaller Bootloader Exception
+   - Website: https://pyinstaller.org/

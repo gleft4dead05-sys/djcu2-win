@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "djcu2-win"
+version = "2.0.0"
+description = "DJ Conversion Utility 2 for Windows - Multi-format DJ library converter"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6.0",
+    "mutagen>=1.47.0",
+    "imageio-ffmpeg>=0.5.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+build = [
+    "pyinstaller>=6.0.0",
+]
+
+[project.scripts]
+djcu2 = "djcu2.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["djcu2*"]
+
+[tool.setuptools.package-data]
+djcu2 = ["assets/*.ico"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

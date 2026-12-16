@@ -1,0 +1,445 @@
+"""Built-in 12-track demo DJ library for testing, previews, and GUI exploration."""
+
+from __future__ import annotations
+
+from djcu2.core.model import (
+    BeatGrid,
+    BeatMarker,
+    CuePoint,
+    CueType,
+    FormatId,
+    Library,
+    PlaylistNode,
+    RGBColor,
+    Track,
+)
+
+# Standard studio cue colors
+RED = RGBColor(230, 40, 40)
+ORANGE = RGBColor(255, 115, 0)
+YELLOW = RGBColor(255, 200, 0)
+GREEN = RGBColor(40, 226, 20)
+CYAN = RGBColor(0, 210, 220)
+BLUE = RGBColor(48, 90, 255)
+PURPLE = RGBColor(170, 50, 255)
+PINK = RGBColor(255, 50, 180)
+
+
+def create_demo_library() -> Library:
+    """Create a 12-track demo Library with nested playlists, cues, loops, and static/dynamic beatgrids."""
+    lib = Library(
+        source_format=FormatId.REKORDBOX_XML,
+        source_path=r"C:\Users\DJ\Music\DemoCollection\rekordbox_demo.xml",
+        metadata={"demo": True, "djcu2_version": "2.0.0"},
+    )
+
+    tracks = [
+        # --- House (3 tracks) ---
+        Track(
+            track_id="101",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\House\Velvet_Horizon_Midnight_Groove.mp3",
+            title="Midnight Groove (Extended Mix)",
+            artist="Velvet Horizon",
+            album="Warehouse Sessions Vol. 4",
+            genre="House",
+            label="Defected Demo",
+            bpm=124.0,
+            musical_key="8A",
+            duration_ms=368000.0,
+            bitrate=320,
+            year=2024,
+            rating=5,
+            play_count=28,
+            color=CYAN,
+            energy=7,
+            date_added="2025-11-02",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=42.0, bpm=124.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(42.0, CueType.HOT_CUE, slot=0, name="Intro Beat", color=GREEN),
+                CuePoint(31010.0, CueType.HOT_CUE, slot=1, name="Bass Drop", color=RED),
+                CuePoint(92945.0, CueType.HOT_CUE, slot=2, name="Vocal Hook", color=YELLOW),
+                CuePoint(154880.0, CueType.HOT_CUE, slot=3, name="Break", color=BLUE),
+                CuePoint(278751.0, CueType.MEMORY_CUE, slot=None, name="Mix Out", color=ORANGE),
+                CuePoint(247783.0, CueType.LOOP, slot=4, end_ms=255525.0, name="16-Beat Groove", color=CYAN, active_loop=True),
+            ],
+        ),
+        Track(
+            track_id="102",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\House\Solaris_Crew_Sunlit_Terrace.flac",
+            title="Sunlit Terrace",
+            artist="Solaris Crew",
+            album="Balearic Dubs",
+            genre="Deep House",
+            label="Anjunadeep Demo",
+            bpm=121.0,
+            musical_key="9A",
+            duration_ms=412000.0,
+            sample_rate=44100,
+            bitrate=1040,
+            year=2023,
+            rating=4,
+            play_count=19,
+            color=ORANGE,
+            energy=6,
+            date_added="2025-11-05",
+            beatgrid=BeatGrid(
+                markers=[
+                    BeatMarker(position_ms=115.0, bpm=121.0, beat_number=1),
+                    BeatMarker(position_ms=128048.0, bpm=121.18, beat_number=1),
+                    BeatMarker(position_ms=256100.0, bpm=120.95, beat_number=1),
+                ],
+                locked=False,
+            ),
+            cues=[
+                CuePoint(115.0, CueType.HOT_CUE, slot=0, name="Perc Intro", color=GREEN),
+                CuePoint(63586.0, CueType.HOT_CUE, slot=1, name="Rhodes Chord", color=ORANGE),
+                CuePoint(191520.0, CueType.MEMORY_CUE, slot=None, name="Peak Pad", color=PURPLE),
+                CuePoint(318500.0, CueType.LOOP, slot=2, end_ms=326434.0, name="Outro Loop", color=CYAN),
+            ],
+        ),
+        Track(
+            track_id="103",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\House\Kora_Vance_Chicago_94.mp3",
+            title="Chicago '94",
+            artist="Kora Vance",
+            album="Jackin' Cuts EP",
+            genre="Tech House",
+            label="Toolroom Demo",
+            bpm=126.0,
+            musical_key="6A",
+            duration_ms=342000.0,
+            bitrate=320,
+            year=2025,
+            rating=5,
+            play_count=41,
+            color=YELLOW,
+            energy=8,
+            date_added="2025-12-01",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=28.0, bpm=126.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(28.0, CueType.HOT_CUE, slot=0, name="Start", color=GREEN),
+                CuePoint(30504.0, CueType.HOT_CUE, slot=1, name="Main Drop", color=RED),
+                CuePoint(152409.0, CueType.HOT_CUE, slot=2, name="Build", color=YELLOW),
+                CuePoint(274314.0, CueType.MEMORY_CUE, slot=None, name="32 Bars Left", color=PINK),
+                CuePoint(213361.0, CueType.LOOP, slot=3, end_ms=220980.0, name="4-Bar Stab", color=PURPLE, active_loop=True),
+            ],
+        ),
+        # --- Techno (3 tracks) ---
+        Track(
+            track_id="201",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\Techno\Nox_Protocol_Subterranean.wav",
+            title="Subterranean Signal",
+            artist="Nox Protocol",
+            album="Tresor Vaults",
+            genre="Techno",
+            label="Drumcode Demo",
+            bpm=134.0,
+            musical_key="11A",
+            duration_ms=385000.0,
+            sample_rate=44100,
+            bitrate=1411,
+            year=2024,
+            rating=5,
+            play_count=34,
+            color=RED,
+            energy=9,
+            date_added="2025-10-14",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=15.0, bpm=134.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(15.0, CueType.HOT_CUE, slot=0, name="Kick In", color=RED),
+                CuePoint(57328.0, CueType.HOT_CUE, slot=1, name="Acid Line", color=PURPLE),
+                CuePoint(171955.0, CueType.HOT_CUE, slot=2, name="Rumble Drop", color=ORANGE),
+                CuePoint(286582.0, CueType.MEMORY_CUE, slot=None, name="Fade Out", color=BLUE),
+                CuePoint(114641.0, CueType.LOOP, slot=3, end_ms=121805.0, name="Hypnotic Loop", color=CYAN),
+            ],
+        ),
+        Track(
+            track_id="202",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\Techno\Vespera_Iron_Cathedral.mp3",
+            title="Iron Cathedral",
+            artist="Vespera",
+            album="Berlin 4AM",
+            genre="Melodic Techno",
+            label="Afterlife Demo",
+            bpm=128.0,
+            musical_key="4A",
+            duration_ms=425000.0,
+            bitrate=320,
+            year=2025,
+            rating=4,
+            play_count=22,
+            color=PURPLE,
+            energy=8,
+            date_added="2025-11-18",
+            beatgrid=BeatGrid(
+                markers=[
+                    BeatMarker(position_ms=50.0, bpm=128.0, beat_number=1),
+                    BeatMarker(position_ms=150050.0, bpm=129.0, beat_number=1),
+                    BeatMarker(position_ms=270000.0, bpm=128.0, beat_number=1),
+                ],
+                locked=False,
+            ),
+            cues=[
+                CuePoint(50.0, CueType.HOT_CUE, slot=0, name="Arp Intro", color=CYAN),
+                CuePoint(60050.0, CueType.HOT_CUE, slot=1, name="Sub Enter", color=RED),
+                CuePoint(180050.0, CueType.HOT_CUE, slot=2, name="Climax", color=PINK),
+                CuePoint(330000.0, CueType.MEMORY_CUE, slot=None, name="Outro", color=GREEN),
+                CuePoint(210000.0, CueType.LOOP, slot=4, end_ms=217500.0, name="Vocal Pad Loop", color=PURPLE),
+            ],
+        ),
+        Track(
+            track_id="203",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\Techno\Klangwerk_09_Pulse_Matrix.flac",
+            title="Pulse Matrix",
+            artist="Klangwerk 09",
+            album="Modular Series",
+            genre="Hard Techno",
+            label="Possession Demo",
+            bpm=140.0,
+            musical_key="1A",
+            duration_ms=330000.0,
+            sample_rate=44100,
+            bitrate=1100,
+            year=2025,
+            rating=4,
+            play_count=15,
+            color=PINK,
+            energy=9,
+            date_added="2025-12-03",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=10.0, bpm=140.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(10.0, CueType.HOT_CUE, slot=0, name="Downbeat", color=GREEN),
+                CuePoint(27438.0, CueType.HOT_CUE, slot=1, name="Rave Stab", color=RED),
+                CuePoint(137152.0, CueType.MEMORY_CUE, slot=None, name="Snare Roll", color=YELLOW),
+                CuePoint(246867.0, CueType.LOOP, slot=2, end_ms=253724.0, name="Industrial 4-Bar", color=ORANGE),
+            ],
+        ),
+        # --- Drum & Bass (3 tracks) ---
+        Track(
+            track_id="301",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\DnB\Hyperion_Vector_Breakline.mp3",
+            title="Vector Breakline",
+            artist="Hyperion",
+            album="Neuro Telemetry",
+            genre="Drum & Bass",
+            label="Hospital Demo",
+            bpm=174.0,
+            musical_key="7A",
+            duration_ms=295000.0,
+            bitrate=320,
+            year=2024,
+            rating=5,
+            play_count=53,
+            color=GREEN,
+            energy=9,
+            date_added="2025-09-20",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=22.0, bpm=174.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(22.0, CueType.HOT_CUE, slot=0, name="Intro", color=GREEN),
+                CuePoint(44160.0, CueType.HOT_CUE, slot=1, name="Drop 1", color=RED),
+                CuePoint(132436.0, CueType.HOT_CUE, slot=2, name="Switch", color=YELLOW),
+                CuePoint(176574.0, CueType.HOT_CUE, slot=3, name="Drop 2", color=RED),
+                CuePoint(220712.0, CueType.MEMORY_CUE, slot=None, name="Double Drop Cue", color=CYAN),
+                CuePoint(242781.0, CueType.LOOP, slot=4, end_ms=248298.0, name="4-Bar Amen", color=BLUE, active_loop=True),
+            ],
+        ),
+        Track(
+            track_id="302",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\DnB\Aether_Rain_Liquid_Horizon.flac",
+            title="Liquid Horizon",
+            artist="Aether Rain",
+            album="Soulful Rollers",
+            genre="Liquid DnB",
+            label="Shogun Demo",
+            bpm=172.0,
+            musical_key="10B",
+            duration_ms=318000.0,
+            sample_rate=44100,
+            bitrate=980,
+            year=2024,
+            rating=5,
+            play_count=31,
+            color=BLUE,
+            energy=6,
+            date_added="2025-10-08",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=35.0, bpm=172.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(35.0, CueType.HOT_CUE, slot=0, name="Piano Intro", color=BLUE),
+                CuePoint(44686.0, CueType.HOT_CUE, slot=1, name="Roller Drop", color=GREEN),
+                CuePoint(156314.0, CueType.MEMORY_CUE, slot=None, name="Bridge", color=PURPLE),
+                CuePoint(223291.0, CueType.LOOP, slot=2, end_ms=228872.0, name="Vocal Loop", color=PINK),
+            ],
+        ),
+        Track(
+            track_id="303",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\DnB\SubZero_Unit_Jungle_Relay.mp3",
+            title="Jungle Relay (VIP)",
+            artist="SubZero Unit",
+            album="Amen Chronicles",
+            genre="Jungle / DnB",
+            label="RAM Demo",
+            bpm=175.0,
+            musical_key="5A",
+            duration_ms=284000.0,
+            bitrate=320,
+            year=2025,
+            rating=4,
+            play_count=26,
+            color=CYAN,
+            energy=8,
+            date_added="2025-11-29",
+            beatgrid=BeatGrid(
+                markers=[
+                    BeatMarker(position_ms=18.0, bpm=175.0, beat_number=1),
+                    BeatMarker(position_ms=87800.0, bpm=175.4, beat_number=1),
+                    BeatMarker(position_ms=175600.0, bpm=174.9, beat_number=1),
+                ],
+                locked=False,
+            ),
+            cues=[
+                CuePoint(18.0, CueType.HOT_CUE, slot=0, name="Ragga Intro", color=YELLOW),
+                CuePoint(43904.0, CueType.HOT_CUE, slot=1, name="Sub Drop", color=RED),
+                CuePoint(131700.0, CueType.MEMORY_CUE, slot=None, name="Rewind", color=ORANGE),
+                CuePoint(197500.0, CueType.LOOP, slot=3, end_ms=202985.0, name="Break Loop", color=CYAN),
+            ],
+        ),
+        # --- Open Format (3 tracks, including tempo transitions & live-drummer dynamic grids) ---
+        Track(
+            track_id="401",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\OpenFormat\DJ_Apex_98_to_126_Transition.mp3",
+            title="Golden Era to Club (98-126 Transition)",
+            artist="DJ Apex",
+            album="Open Format Weapons",
+            genre="Hip-Hop / House Transition",
+            label="Crate Gang Demo",
+            bpm=98.0,
+            musical_key="8B",
+            duration_ms=248000.0,
+            bitrate=320,
+            year=2025,
+            rating=5,
+            play_count=64,
+            color=YELLOW,
+            energy=8,
+            date_added="2025-11-11",
+            beatgrid=BeatGrid(
+                markers=[
+                    BeatMarker(position_ms=40.0, bpm=98.0, beat_number=1),
+                    BeatMarker(position_ms=78407.0, bpm=112.0, beat_number=1),
+                    BeatMarker(position_ms=112692.0, bpm=126.0, beat_number=1),
+                    BeatMarker(position_ms=188882.0, bpm=126.0, beat_number=1),
+                ],
+                locked=False,
+            ),
+            cues=[
+                CuePoint(40.0, CueType.HOT_CUE, slot=0, name="98 BPM Intro", color=GREEN),
+                CuePoint(78407.0, CueType.HOT_CUE, slot=1, name="Tempo Ramp", color=ORANGE),
+                CuePoint(112692.0, CueType.HOT_CUE, slot=2, name="126 House Drop", color=RED),
+                CuePoint(188882.0, CueType.MEMORY_CUE, slot=None, name="Mix Out 126", color=CYAN),
+                CuePoint(150787.0, CueType.LOOP, slot=3, end_ms=158406.0, name="4-Bar Hype Loop", color=YELLOW),
+            ],
+        ),
+        Track(
+            track_id="402",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\OpenFormat\Neon_Brass_Funk_Revival.m4a",
+            title="Funk Revival (Live Band Edit)",
+            artist="Neon Brass",
+            album="70s Re-Grooved",
+            genre="Funk / Disco",
+            label="Motown Demo",
+            bpm=112.5,
+            musical_key="12B",
+            duration_ms=264000.0,
+            bitrate=256,
+            year=2023,
+            rating=4,
+            play_count=17,
+            color=ORANGE,
+            energy=7,
+            date_added="2025-10-25",
+            beatgrid=BeatGrid(
+                markers=[
+                    BeatMarker(position_ms=88.0, bpm=112.5, beat_number=1),
+                    BeatMarker(position_ms=68354.0, bpm=113.1, beat_number=1),
+                    BeatMarker(position_ms=136200.0, bpm=111.8, beat_number=1),
+                    BeatMarker(position_ms=204900.0, bpm=112.4, beat_number=1),
+                ],
+                locked=False,
+            ),
+            cues=[
+                CuePoint(88.0, CueType.HOT_CUE, slot=0, name="Drum Break", color=ORANGE),
+                CuePoint(34221.0, CueType.HOT_CUE, slot=1, name="Horn Riff", color=YELLOW),
+                CuePoint(102300.0, CueType.MEMORY_CUE, slot=None, name="Guitar Solo", color=PINK),
+                CuePoint(170500.0, CueType.LOOP, slot=2, end_ms=179033.0, name="Disco Loop", color=GREEN),
+            ],
+        ),
+        Track(
+            track_id="403",
+            file_path=r"C:\Users\DJ\Music\DemoCollection\OpenFormat\Mira_Sol_Fuego_Suave.mp3",
+            title="Fuego Suave",
+            artist="Mira Sol",
+            album="Latin Club Anthems",
+            genre="Reggaeton / Latin",
+            label="Fania Demo",
+            bpm=96.0,
+            musical_key="3A",
+            duration_ms=215000.0,
+            bitrate=320,
+            year=2024,
+            rating=5,
+            play_count=47,
+            color=RED,
+            energy=8,
+            date_added="2025-12-05",
+            beatgrid=BeatGrid(
+                markers=[BeatMarker(position_ms=30.0, bpm=96.0, beat_number=1)],
+                locked=True,
+            ),
+            cues=[
+                CuePoint(30.0, CueType.HOT_CUE, slot=0, name="Dembow Intro", color=GREEN),
+                CuePoint(20030.0, CueType.HOT_CUE, slot=1, name="Coro", color=RED),
+                CuePoint(110030.0, CueType.HOT_CUE, slot=2, name="Mambo Break", color=YELLOW),
+                CuePoint(180030.0, CueType.MEMORY_CUE, slot=None, name="Outro Beat", color=BLUE),
+                CuePoint(160030.0, CueType.LOOP, slot=3, end_ms=170030.0, name="4-Bar Dembow", color=CYAN, active_loop=True),
+            ],
+        ),
+    ]
+
+    for t in tracks:
+        lib.add_track(t)
+
+    house_pl = PlaylistNode(name="House", is_folder=False, track_ids=["101", "102", "103"])
+    techno_pl = PlaylistNode(name="Techno", is_folder=False, track_ids=["201", "202", "203"])
+    club_folder = PlaylistNode(name="Club Sets", is_folder=True, children=[house_pl, techno_pl])
+
+    dnb_pl = PlaylistNode(name="Drum & Bass", is_folder=False, track_ids=["301", "302", "303"])
+    bass_folder = PlaylistNode(name="Bass & Breaks", is_folder=True, children=[dnb_pl])
+
+    open_format_pl = PlaylistNode(
+        name="Open Format", is_folder=False, track_ids=["401", "402", "403"]
+    )
+
+    lib.root_playlist = PlaylistNode(
+        name="ROOT",
+        is_folder=True,
+        children=[club_folder, bass_folder, open_format_pl],
+    )
+    return lib
