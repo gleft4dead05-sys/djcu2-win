@@ -2,6 +2,31 @@
 
 All notable changes to **DJCU2-Win** are documented in this file.
 
+## [2.2.0] - 2026-12-18
+
+### Added
+- **Mixed In Key-Style Mashup & Transition Finder:**
+  - Core harmonic engine ([mashup_finder.py](djcu2/core/mashup_finder.py)) featuring exact Circle of Fifths semitone transpose (`±1` / `±2` semitones), **Natural Vinyl Pitch-Lock** detection (Key Lock OFF BPM pitch shifts landing within `0.35` semitones of an exact or relative Camelot lock), Half/Double-Time BPM matching, Acapella/Vocal + Instrumental/Club Mix role detection, all 8 Mixed In Key transition techniques (*Perfect Match*, *Smooth Flow ±1*, *Mood Switch*, *Energy Boost +2*, *Semitone Lift +7*, *Diagonal Pivot*, *Half/Double Bridge*, *Creative Cut*), cue-aware Mix-Out / Mix-In phrase blueprints, and Markdown/CSV exporters.
+  - Simultaneous dual-deck **Mashup Audition** (`SetAudioPreviewController.preview_mashup`) and real-time equal-power crossfader (`set_mashup_balance`) in [audio_preview.py](djcu2/gui/audio_preview.py).
+  - Dedicated **Tab 4: `Mashup & Transitions`** ([mashup_panel.py](djcu2/gui/mashup_panel.py)) with Mashup & Transition modes, Seed Track & Playlist scoping, smart harmonic/BPM/role/technique/energy filters, side-by-side Deck A & Deck B **3-Band RGB `WaveformWidget`** cards, live Mix Blueprint inspector, live Mashup & Transition audition transport, right-click **"Find Mashups / Transitions"** from Library Converter, and **Send Pair to Set Designer** (`append_transition_pair`).
+  - CLI `djcu2 mashup` and `djcu2 transitions` subcommands (`--demo`, `--from`, `--source`, `--playlist`, `--seed`, `--min-score`, `--max-bpm-pct`, `--max-transpose`, `--role`, `--technique`, `--energy`, `--export-md`, `--export-csv`, `--json`).
+
+### Fixed
+- **Large-Library OOM Crash & Memory Optimization:**
+  - Replaced `O(N²)` `seen_pairs`/`seen_directed` sets and unbounded candidate lists in `find_mashups()` and `find_transitions()` with Camelot-bucketed Top-K min-heap search (`_TopKPairHeap`), disjoint BPM interval merging, and allocation-free numeric pre-scoring — cutting dense 5,000-track scans from ~4.7 GB OOM to **1.40 MB / 0.62s** for mashups and **1.01 MB / 0.34s** for transitions.
+  - Added `AUTO_SEARCH_MAX_TRACKS = 500` guard in `MashupTransitionPanel.set_library()` so loading large libraries skips automatic all-pairs scanning until requested.
+  - Added a 50 MB raw-PCM size guard in [waveform.py](djcu2/core/waveform.py) so oversized `.wav` files safely fall back to downsampled `11025 Hz` mono FFmpeg decoding.
+
+### Changed
+- Expanded automated test suite to **175 passing tests** (adding 20 unit, 5,000-track memory/speed, CLI, and GUI Mashup & Transition tests).
+
+### Screenshots
+
+#### Mashup & Transitions Finder with Dual-Deck RGB Waveforms
+![Mashup & Transitions Finder with Dual-Deck RGB Waveforms](docs/screenshots/mashup-transitions-finder.png)
+
+---
+
 ## [2.1.0] - 2026-12-18
 
 ### Added

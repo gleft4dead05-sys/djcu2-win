@@ -37,7 +37,8 @@ def qapp() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
-    apply_theme(app)
+    if not app.styleSheet():
+        apply_theme(app)
     return app
 
 
@@ -132,10 +133,11 @@ def _build_real_audio_library(tmp_path: Path) -> Library:
 def test_mainwindow_tabs_and_rekordbox_usb_inference(qapp: QApplication, tmp_path: Path) -> None:
     win = MainWindow(backup_dir=str(tmp_path / "backups"), auto_detect=False)
     try:
-        assert win.mode_tabs.count() == 4
+        assert win.mode_tabs.count() == 5
         assert win.mode_tabs.tabText(0) == "Library Converter"
         assert "Dual USB" in win.mode_tabs.tabText(1)
         assert win.mode_tabs.tabText(2) == "Set Designer"
+        assert "Mashup" in win.mode_tabs.tabText(4) and "Transitions" in win.mode_tabs.tabText(4)
         assert isinstance(win.dual_usb_panel, DualUSBPanel)
 
         usb_dir = tmp_path / "usb_stick"
@@ -152,6 +154,8 @@ def test_mainwindow_tabs_and_rekordbox_usb_inference(qapp: QApplication, tmp_pat
         assert MainWindow._infer_format_from_path(str(eng_dir)) == FormatId.ENGINE_DJ
     finally:
         win.close()
+        win.deleteLater()
+        qapp.processEvents()
 
 
 def test_dual_usb_panel_drive_inspection_and_ntfs_warning(
@@ -256,6 +260,8 @@ def test_dual_usb_panel_library_and_playlist_sync_from_mainwindow(
         assert opts_unfiltered.conversion_options.selected_playlists is None
     finally:
         win.close()
+        win.deleteLater()
+        qapp.processEvents()
 
 
 def test_dual_usb_panel_workflow_modes_and_options(qapp: QApplication, tmp_path: Path) -> None:
@@ -403,3 +409,5 @@ def test_dual_usb_live_dry_run_and_real_sync_with_real_mp3(
         assert panel.last_sync_status_badge.text() == "SYNCED OK"
     finally:
         win.close()
+        win.deleteLater()
+        qapp.processEvents()

@@ -36,7 +36,8 @@ def qapp() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
-    apply_theme(app)
+    if not app.styleSheet():
+        apply_theme(app)
     return app
 
 

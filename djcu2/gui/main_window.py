@@ -69,6 +69,7 @@ from djcu2.core.model import (
     Track,
 )
 from djcu2.gui.discovery_panel import MusicDiscoveryPanel
+from djcu2.gui.mashup_panel import MashupTransitionPanel
 from djcu2.gui.set_designer_panel import SetDesignerPanel
 from djcu2.gui.theme import COLORS, apply_dark_title_bar, apply_theme, get_stylesheet
 from djcu2.gui.update_dialog import UpdateBannerWidget, UpdateDialog
@@ -234,6 +235,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "discovery_panel") and self.discovery_panel is not None:
             self.discovery_panel.wait_for_worker(5000)
             self.discovery_panel.shutdown_audio()
+        if hasattr(self, "mashup_panel") and self.mashup_panel is not None:
+            self.mashup_panel.shutdown_audio()
         super().closeEvent(event)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
@@ -399,10 +402,16 @@ class MainWindow(QMainWindow):
         )
         self.discovery_panel.status_message.connect(self.log_status)
 
+        # Tab 4: Mashup & Transitions
+        self.mashup_panel = MashupTransitionPanel(parent=self)
+        self.mashup_panel.send_pair_to_set_requested.connect(self._on_send_pair_to_set)
+        self.mashup_panel.status_message.connect(self.log_status)
+
         self.mode_tabs.addTab(converter_tab, "Library Converter")
         self.mode_tabs.addTab(self.dual_usb_panel, "Dual USB (Rekordbox + Engine)")
         self.mode_tabs.addTab(self.set_designer_panel, "Set Designer")
         self.mode_tabs.addTab(self.discovery_panel, "Music Discovery")
+        self.mode_tabs.addTab(self.mashup_panel, "Mashup && Transitions")
 
         corner_widget = QWidget()
         corner_layout = QHBoxLayout(corner_widget)
@@ -979,6 +988,8 @@ class MainWindow(QMainWindow):
             self.set_designer_panel.set_library(self._library)
         if hasattr(self, "discovery_panel") and self.discovery_panel is not None:
             self.discovery_panel.set_library(self._library)
+        if hasattr(self, "mashup_panel") and self.mashup_panel is not None:
+            self.mashup_panel.set_library(self._library)
 
     def _on_send_set_to_dual_usb(self, set_library: Library) -> None:
         if not hasattr(self, "dual_usb_panel") or self.dual_usb_panel is None:
@@ -1214,6 +1225,13 @@ class MainWindow(QMainWindow):
         act_online.triggered.connect(lambda: self.discover_similar_for_track(tr, mode="online"))
         menu.addAction(act_local)
         menu.addAction(act_online)
+        menu.addSeparator()
+        act_mashup = QAction("Find Mashups for Track", self)
+        act_mashup.triggered.connect(lambda: self.find_mashups_for_track(tr, mode="mashup"))
+        act_trans = QAction("Find Transitions for Track", self)
+        act_trans.triggered.connect(lambda: self.find_mashups_for_track(tr, mode="transition"))
+        menu.addAction(act_mashup)
+        menu.addAction(act_trans)
         menu.exec(self.track_table.viewport().mapToGlobal(pos))
 
     def discover_similar_for_track(self, track: Track, *, mode: str = "similar_local") -> None:
@@ -1223,6 +1241,29 @@ class MainWindow(QMainWindow):
         self.mode_tabs.setCurrentWidget(self.discovery_panel)
         self.discovery_panel.discover_from_seed(track, mode=mode)
         self.log_status(f"Discovering tracks similar to '{track.title}' ({mode}).")
+
+    def find_mashups_for_track(self, track: Track, *, mode: str = "mashup") -> None:
+        """Open the Mashup & Transitions tab seeded with ``track`` in mashup or transition mode."""
+        if not hasattr(self, "mashup_panel") or self.mashup_panel is None:
+            return
+        self.mode_tabs.setCurrentWidget(self.mashup_panel)
+        self.mashup_panel.find_for_seed(track, mode=mode)
+        verb = "mashups" if mode == "mashup" else "transitions"
+        self.log_status(f"Finding {verb} for '{track.title}'.")
+
+    def _on_send_pair_to_set(
+        self,
+        track_a: Track,
+        track_b: Track,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> None:
+        if not hasattr(self, "set_designer_panel") or self.set_designer_panel is None:
+            return
+        self.set_designer_panel.append_transition_pair(track_a, track_b, meta)
+        self.mode_tabs.setCurrentWidget(self.set_designer_panel)
+        self.log_status(
+            f"Sent matched pair '{track_a.title}' + '{track_b.title}' to Set Designer."
+        )
 
     def _on_add_discovered_track_to_set(self, track: Track) -> None:
         self.set_designer_panel.append_track_to_set(track)

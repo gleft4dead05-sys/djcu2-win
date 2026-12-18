@@ -14,6 +14,15 @@ from djcu2.adapters import detect_all_sources, get_adapter
 from djcu2.core.backup import BackupManager
 from djcu2.core.demo import create_demo_library
 from djcu2.core.engine import ConversionEngine
+from djcu2.core.mashup_finder import (
+    TransitionTechnique,
+    export_mashups_csv,
+    export_mashups_markdown,
+    export_transitions_csv,
+    export_transitions_markdown,
+    find_mashups,
+    find_transitions,
+)
 from djcu2.core.model import (
     ConversionOptions,
     CueType,
@@ -517,6 +526,135 @@ def _cmd_set_write(args: argparse.Namespace) -> int:
     return _output_report(report, args)
 
 
+def _safe_print(text: str) -> None:
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        fallback = (
+            text.replace("\u2192", "->")
+            .replace("\u2194", "<->")
+            .replace("\u2014", "--")
+            .replace("\u2013", "-")
+        )
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(fallback.encode(encoding, errors="replace").decode(encoding, errors="replace"))
+
+
+def _load_cli_library(args: argparse.Namespace) -> Optional[Library]:
+    if args.demo:
+        return create_demo_library()
+    if args.source_format and args.source:
+        src_fmt = _parse_format(args.source_format)
+        return get_adapter(src_fmt).read(args.source)
+    print("Error: --from and --source are required unless --demo is passed.", file=sys.stderr)
+    return None
+
+
+def _cmd_mashup(args: argparse.Namespace) -> int:
+    lib = _load_cli_library(args)
+    if lib is None:
+        return 2
+
+    try:
+        candidates = find_mashups(
+            lib,
+            seed_track_id=args.seed,
+            playlist_path=args.playlist,
+            min_score=float(args.min_score),
+            max_bpm_pct=float(args.max_bpm_pct),
+            allow_half_double=not bool(args.no_half_double),
+            max_transpose_semitones=int(args.max_transpose),
+            role_filter=args.role,
+            limit=int(args.limit),
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    exports: dict[str, str] = {}
+    if args.export_md:
+        md_path = Path(args.export_md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(export_mashups_markdown(candidates), encoding="utf-8")
+        exports["markdown"] = str(md_path)
+    if args.export_csv:
+        csv_path = Path(args.export_csv)
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        csv_path.write_text(export_mashups_csv(candidates), encoding="utf-8")
+        exports["csv"] = str(csv_path)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "mode": "mashup",
+                    "count": len(candidates),
+                    "candidates": [c.to_dict() for c in candidates],
+                    "exports": exports,
+                },
+                indent=2,
+            )
+        )
+    else:
+        _safe_print(export_mashups_markdown(candidates))
+        for label, out_path in exports.items():
+            _safe_print(f"Exported {label}: {out_path}")
+    return 0
+
+
+def _cmd_transitions(args: argparse.Namespace) -> int:
+    lib = _load_cli_library(args)
+    if lib is None:
+        return 2
+
+    tech = TransitionTechnique(args.technique) if args.technique else None
+    try:
+        candidates = find_transitions(
+            lib,
+            seed_track_id=args.seed,
+            playlist_path=args.playlist,
+            technique_filter=tech,
+            min_score=float(args.min_score),
+            max_bpm_pct=float(args.max_bpm_pct),
+            allow_half_double=not bool(args.no_half_double),
+            energy_direction=args.energy,
+            limit=int(args.limit),
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    exports: dict[str, str] = {}
+    if args.export_md:
+        md_path = Path(args.export_md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(export_transitions_markdown(candidates), encoding="utf-8")
+        exports["markdown"] = str(md_path)
+    if args.export_csv:
+        csv_path = Path(args.export_csv)
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        csv_path.write_text(export_transitions_csv(candidates), encoding="utf-8")
+        exports["csv"] = str(csv_path)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "mode": "transitions",
+                    "count": len(candidates),
+                    "candidates": [c.to_dict() for c in candidates],
+                    "exports": exports,
+                },
+                indent=2,
+            )
+        )
+    else:
+        _safe_print(export_transitions_markdown(candidates))
+        for label, out_path in exports.items():
+            _safe_print(f"Exported {label}: {out_path}")
+    return 0
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     settings = load_update_settings(args.settings_path)
     if args.auto_check is not None:
@@ -850,6 +988,67 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_update.add_argument("--json", action="store_true")
     p_update.set_defaults(func=_cmd_update)
+
+    p_mashup = sub.add_parser(
+        "mashup",
+        help="Find compatible two-track mashup pairings (harmonic, natural vinyl pitch, key-shift, vocal+instrumental)",
+    )
+    p_mashup.add_argument("--demo", action="store_true", help="Use built-in 12-track demo library")
+    p_mashup.add_argument("--from", dest="source_format", default=None, help="Source format ID")
+    p_mashup.add_argument("--source", default=None, help="Source file or directory path")
+    p_mashup.add_argument("--playlist", default=None, help="Optional playlist path or name to scope search")
+    p_mashup.add_argument("--seed", default=None, help="Optional seed track_id (Deck A)")
+    p_mashup.add_argument("--min-score", type=float, default=65.0, help="Minimum overall score (default: 65.0)")
+    p_mashup.add_argument("--max-bpm-pct", type=float, default=8.0, help="Maximum BPM shift percent (default: 8.0)")
+    p_mashup.add_argument(
+        "--max-transpose",
+        type=int,
+        default=2,
+        choices=[0, 1, 2],
+        help="Maximum key-locked semitone transpose (default: 2)",
+    )
+    p_mashup.add_argument("--no-half-double", action="store_true", help="Disable half-time / double-time BPM locks")
+    p_mashup.add_argument(
+        "--role",
+        default="all",
+        choices=["all", "vocal_inst", "acapella", "instrumental"],
+        help="Filter by track role pairing (default: all)",
+    )
+    p_mashup.add_argument("--limit", type=int, default=60, help="Maximum number of results (default: 60)")
+    p_mashup.add_argument("--export-md", default=None, help="Write Markdown report to file path")
+    p_mashup.add_argument("--export-csv", default=None, help="Write CSV report to file path")
+    p_mashup.add_argument("--json", action="store_true", help="Output JSON to stdout")
+    p_mashup.set_defaults(func=_cmd_mashup)
+
+    p_transitions = sub.add_parser(
+        "transitions",
+        help="Find ranked Mixed In Key-style Deck A -> Deck B transitions with mix blueprints",
+    )
+    p_transitions.add_argument("--demo", action="store_true", help="Use built-in 12-track demo library")
+    p_transitions.add_argument("--from", dest="source_format", default=None, help="Source format ID")
+    p_transitions.add_argument("--source", default=None, help="Source file or directory path")
+    p_transitions.add_argument("--playlist", default=None, help="Optional playlist path or name to scope search")
+    p_transitions.add_argument("--seed", default=None, help="Optional seed track_id (Deck A)")
+    p_transitions.add_argument(
+        "--technique",
+        default=None,
+        choices=[t.value for t in TransitionTechnique],
+        help="Filter by specific Mixed In Key transition technique",
+    )
+    p_transitions.add_argument(
+        "--energy",
+        default="any",
+        choices=["any", "build", "cooldown", "peak"],
+        help="Filter by energy direction (default: any)",
+    )
+    p_transitions.add_argument("--min-score", type=float, default=70.0, help="Minimum overall score (default: 70.0)")
+    p_transitions.add_argument("--max-bpm-pct", type=float, default=8.0, help="Maximum BPM delta percent (default: 8.0)")
+    p_transitions.add_argument("--no-half-double", action="store_true", help="Disable half-time / double-time bridges")
+    p_transitions.add_argument("--limit", type=int, default=60, help="Maximum number of results (default: 60)")
+    p_transitions.add_argument("--export-md", default=None, help="Write Markdown report to file path")
+    p_transitions.add_argument("--export-csv", default=None, help="Write CSV report to file path")
+    p_transitions.add_argument("--json", action="store_true", help="Output JSON to stdout")
+    p_transitions.set_defaults(func=_cmd_transitions)
 
     return parser
 

@@ -268,6 +268,9 @@ def _read_wav_pcm_mono_s16(file_path: Path) -> Optional[tuple[array, int]]:
                 return None
             if nframes <= 0 or sr < 8000 or sr > 96000:
                 return None
+            # Avoid pulling huge (>50 MB) uncompressed PCM WAVs into RAM; fall back to downsampled FFmpeg decode.
+            if nframes * nchannels * sampwidth > 50_000_000:
+                return None
             raw = wf.readframes(nframes)
     except Exception:
         return None

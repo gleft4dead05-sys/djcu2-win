@@ -1804,6 +1804,105 @@ class SetDesignerPanel(QWidget):
         self._dj_set.updated_at = _utc_now_iso()
         self._refresh_all(select_row=len(self._dj_set.entries) - 1)
 
+    def append_transition_pair(
+        self,
+        track_a: Track,
+        track_b: Track,
+        metadata: Optional[dict] = None,
+    ) -> None:
+        """Append a matched Deck A / Deck B pair from the Mashup & Transition Finder into the setlist."""
+        meta = dict(metadata or {})
+        if self._library is None:
+            self._library = Library(source_format=FormatId.DJCU_ARCHIVE, source_path="")
+        if track_a.track_id not in self._library.tracks:
+            self._library.add_track(copy.deepcopy(track_a))
+        if track_b.track_id not in self._library.tracks:
+            self._library.add_track(copy.deepcopy(track_b))
+
+        stored_a = self._library.tracks[track_a.track_id]
+        stored_b = self._library.tracks[track_b.track_id]
+        def_in_a, def_out_a = default_mix_points(stored_a)
+        def_in_b, def_out_b = default_mix_points(stored_b)
+
+        raw_t_type = meta.get("transition_type")
+        t_type: TransitionType
+        if isinstance(raw_t_type, TransitionType):
+            t_type = raw_t_type
+        elif isinstance(raw_t_type, str) and raw_t_type:
+            try:
+                t_type = TransitionType(raw_t_type)
+            except ValueError:
+                t_type = TransitionType.BLEND
+        else:
+            ts = score_transition(stored_a, stored_b)
+            if ts.bpm_relation == "large_jump":
+                t_type = TransitionType.ECHO_OUT if ts.harmonic_score >= 60.0 else TransitionType.CUT
+            elif ts.bpm_relation in ("half_time", "double_time"):
+                t_type = TransitionType.DROP_SWAP
+            elif ts.overall_score < 80.0:
+                t_type = TransitionType.EQ_SWAP
+            else:
+                t_type = TransitionType.BLEND
+
+        overlap_raw = meta.get("overlap_sec")
+        overlap_sec = float(overlap_raw) if overlap_raw is not None else 16.0
+        overlap_sec = max(0.0, min(120.0, overlap_sec))
+
+        mode = str(meta.get("mode") or "transition").lower()
+        mix_out_a = meta.get("mix_out_a_ms")
+        if mix_out_a is None:
+            mix_out_a = meta.get("start_a_ms") if mode == "mashup" else def_out_a
+        mix_in_a = meta.get("mix_in_a_ms")
+        if mix_in_a is None:
+            mix_in_a = meta.get("start_a_ms") if mode == "mashup" else def_in_a
+        mix_in_b = meta.get("mix_in_b_ms")
+        if mix_in_b is None:
+            mix_in_b = meta.get("start_b_ms") if mode == "mashup" else def_in_b
+
+        note_parts: list[str] = []
+        if meta.get("label"):
+            note_parts.append(str(meta["label"]))
+        if meta.get("mix_tip"):
+            note_parts.append(str(meta["mix_tip"]))
+        note_text = " — ".join(p for p in note_parts if p).strip()
+        note_a = str(meta.get("notes_a") or note_text)
+        note_b = str(meta.get("notes_b") or (f"Mashup layer with {stored_a.title}" if mode == "mashup" else ""))
+
+        if self._dj_set.entries and self._dj_set.entries[-1].track_id == stored_a.track_id:
+            entry_a = self._dj_set.entries[-1]
+            if mix_out_a is not None:
+                entry_a.mix_out_ms = float(mix_out_a)
+            entry_a.overlap_sec = overlap_sec
+            entry_a.transition_type = t_type
+            if note_a:
+                entry_a.notes = f"{entry_a.notes} | {note_a}".strip(" |") if entry_a.notes else note_a
+            idx_a = len(self._dj_set.entries) - 1
+        else:
+            self._dj_set.entries.append(
+                SetEntry(
+                    track_id=stored_a.track_id,
+                    mix_in_ms=float(mix_in_a) if mix_in_a is not None else None,
+                    mix_out_ms=float(mix_out_a) if mix_out_a is not None else None,
+                    overlap_sec=overlap_sec,
+                    transition_type=t_type,
+                    notes=note_a,
+                )
+            )
+            idx_a = len(self._dj_set.entries) - 1
+
+        self._dj_set.entries.append(
+            SetEntry(
+                track_id=stored_b.track_id,
+                mix_in_ms=float(mix_in_b) if mix_in_b is not None else None,
+                mix_out_ms=def_out_b,
+                overlap_sec=16.0,
+                transition_type=TransitionType.BLEND,
+                notes=note_b,
+            )
+        )
+        self._dj_set.updated_at = _utc_now_iso()
+        self._refresh_all(select_row=idx_a)
+
     def _on_discover_similar_clicked(self) -> None:
         row = self._selected_set_row()
         if not (0 <= row < len(self._dj_set.entries)) or self._library is None:

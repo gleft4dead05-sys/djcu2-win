@@ -1,6 +1,6 @@
 # DJCU2-Win (DJ Conversion Utility 2 for Windows)
 
-A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, **3-Band RGB DJ Waveforms**, and **Automatic Update Checking**.
+A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, **3-Band RGB DJ Waveforms**, **Mashup & Transition Finder**, and **Automatic Update Checking**.
 
 ## Screenshots
 
@@ -8,13 +8,18 @@ A native Windows PySide6 desktop application and CLI for converting DJ libraries
 | --- | --- |
 | ![Library Converter Waveforms](docs/screenshots/library-converter-waveforms.png) | ![Set Designer Waveforms](docs/screenshots/set-designer-waveforms.png) |
 
-| Music Discovery & Crate Wishlist | Dual Rekordbox + Engine DJ USB Sync |
+| Music Discovery & Crate Wishlist | Mashup & Transitions Finder |
 | --- | --- |
-| ![Music Discovery](docs/screenshots/music-discovery.png) | ![Dual USB Sync](docs/screenshots/dual-usb-sync.png) |
+| ![Music Discovery](docs/screenshots/music-discovery.png) | ![Mashup & Transitions Finder](docs/screenshots/mashup-transitions-finder.png) |
+
+| Dual Rekordbox + Engine DJ USB Sync | |
+| --- | --- |
+| ![Dual USB Sync](docs/screenshots/dual-usb-sync.png) | |
 
 ## Key Features
 
 - **9 DJ Ecosystems (Read & Write)** with hierarchy-preserved playlist parity and automated backups.
+- **Mashup & Transition Finder** with Circle of Fifths `±1`/`±2` semitone transpose, **Natural Vinyl Pitch-Lock** detection, Acapella/Instrumental role pairing, 8 Mixed In Key transition techniques, live simultaneous dual-deck Mashup Audition with equal-power crossfader, Deck A/B RGB waveforms, and `djcu2 mashup` / `djcu2 transitions` CLI commands.
 - **3-Band RGB DJ Waveforms** in the Cue & Grid Inspector and Audio Preview Bar (`RGB`, `Blue`, `Neon` modes; interactive scrubbing; cues, loops, beatgrids, and Mix-In/Mix-Out markers).
 - **DJ Set Designer** with Camelot harmonic + BPM scoring, 5 energy curve presets, playlist-anchored design (`Load As-Is` / `Design Around`), dual-deck audio/transition preview, and direct **Write New Playlist to DJ Apps** export.
 - **Music Discovery** for local crate digging, untracked audio folder scanning, zero-key Deezer/iTunes online search with 30-second previews, buy links, and persistent Crate Wishlist.
@@ -74,6 +79,8 @@ Or use the CLI:
 .\.venv\Scripts\python.exe -m djcu2 demo
 .\.venv\Scripts\python.exe -m djcu2 convert --from rekordbox_xml --source C:\path\rekordbox.xml --to traktor_nml=C:\out\collection.nml --dry-run
 .\.venv\Scripts\python.exe -m djcu2 backups
+.\.venv\Scripts\python.exe -m djcu2 mashup --demo
+.\.venv\Scripts\python.exe -m djcu2 transitions --demo
 .\.venv\Scripts\python.exe -m djcu2 update
 ```
 
@@ -105,6 +112,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
 ```
 
 Outputs are written to `dist\`:
-- `dist\DJCU2-Win-v2.1.0-win-x64\` (portable extracted app folder)
-- `dist\DJCU2-Win-v2.1.0-win-x64.zip` (distributable portable archive)
-- `dist\DJCU2-Win-v2.1.0-win-x64.zip.sha256` (SHA-256 checksum)
+- `dist\DJCU2-Win-v2.2.0-win-x64\` (portable extracted app folder)
+- `dist\DJCU2-Win-v2.2.0-win-x64.zip` (distributable portable archive)
+- `dist\DJCU2-Win-v2.2.0-win-x64.zip.sha256` (SHA-256 checksum)

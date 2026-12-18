@@ -2,9 +2,9 @@
 .SYNOPSIS
     Builds a self-contained portable Windows x64 release bundle for DJCU2-Win.
 .DESCRIPTION
-    Creates dist\DJCU2-Win-v2.1.0-win-x64\ containing DJCU2-Win.exe (GUI),
+    Creates dist\DJCU2-Win-v2.2.0-win-x64\ containing DJCU2-Win.exe (GUI),
     djcu2-cli.exe (CLI), shared _internal\ runtime/Qt6/mutagen/SQLite deps,
-    README.md, QUICKSTART.txt, plus DJCU2-Win-v2.1.0-win-x64.zip and .sha256.
+    README.md, QUICKSTART.txt, plus DJCU2-Win-v2.2.0-win-x64.zip and .sha256.
 #>
 param(
     [switch]$SkipClean
@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent $ScriptsDir
-$ReleaseName = "DJCU2-Win-v2.1.0-win-x64"
+$ReleaseName = "DJCU2-Win-v2.2.0-win-x64"
 $DistRoot = Join-Path $ProjectRoot "dist"
 $BundleDir = Join-Path $DistRoot $ReleaseName
 $ZipPath = Join-Path $DistRoot "$ReleaseName.zip"
@@ -75,7 +75,7 @@ try {
     Copy-Item -Path (Join-Path $ProjectRoot "packaging\Create-Shortcuts.ps1") -Destination (Join-Path $BundleDir "Create-Shortcuts.ps1") -Force
 
     $QuickstartText = @"
-DJCU2-Win v2.1.0 (Portable Windows x64)
+DJCU2-Win v2.2.0 (Portable Windows x64)
 =======================================
 
 No Python installation or extra downloads required -- all Python, PySide6/Qt6,
@@ -94,6 +94,8 @@ Run CLI commands (PowerShell / cmd):
   .\djcu2-cli.exe update
   .\djcu2-cli.exe usb drives
   .\djcu2-cli.exe usb sync D:\ --mode add_rekordbox_to_engine_usb
+  .\djcu2-cli.exe mashup --demo
+  .\djcu2-cli.exe transitions --demo
   .\djcu2-cli.exe set design --demo --name "Club Set"
   .\djcu2-cli.exe convert --from rekordbox_xml --source C:\path\rekordbox.xml --to traktor_nml=C:\out\collection.nml
 

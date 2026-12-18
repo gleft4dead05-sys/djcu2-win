@@ -38,7 +38,8 @@ def qapp() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
-    apply_theme(app)
+    if not app.styleSheet():
+        apply_theme(app)
     return app
 
 
@@ -71,7 +72,7 @@ def test_set_designer_tab_exists_and_demo_library_populates_pool(
 ) -> None:
     win = MainWindow(backup_dir=str(tmp_path / "backups"), auto_detect=False)
     try:
-        assert win.mode_tabs.count() == 4
+        assert win.mode_tabs.count() == 5
         assert win.mode_tabs.tabText(2) == "Set Designer"
         assert isinstance(win.set_designer_panel, SetDesignerPanel)
 

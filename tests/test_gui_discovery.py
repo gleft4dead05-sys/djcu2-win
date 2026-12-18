@@ -59,7 +59,7 @@ def test_music_discovery_tab_local_folder_online_wishlist_and_handoffs(
 
     win = MainWindow(backup_dir=str(tmp_path / "backups"), auto_detect=False)
     try:
-        assert win.mode_tabs.count() == 4
+        assert win.mode_tabs.count() == 5
         assert win.mode_tabs.tabText(3) == "Music Discovery"
 
         win.load_demo_library()

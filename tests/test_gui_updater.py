@@ -25,7 +25,8 @@ def qapp() -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
-    apply_theme(app)
+    if not app.styleSheet():
+        apply_theme(app)
     return app
 
 
@@ -75,7 +76,7 @@ def test_mainwindow_default_auto_detect_false_skips_update_check(
     )
     try:
         qapp.processEvents()
-        assert win.mode_tabs.count() == 4
+        assert win.mode_tabs.count() == 5
         assert f"v{__version__}" in win.version_badge.text()
         assert win.check_updates_btn.text() == "Check Updates"
         assert not win.update_banner.isVisible()

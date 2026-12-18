@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 from typing import Optional
@@ -39,6 +40,7 @@ _STATE_LABELS = {
     "playing": ("Playing", "accent"),
     "paused": ("Paused", "warning"),
     "transition": ("Transition", "dynamic"),
+    "mashup": ("Mashup", "dynamic"),
 }
 
 
@@ -70,6 +72,8 @@ class SetAudioPreviewController(QObject):
         self._pending_tail_offset_a: Optional[int] = None
 
         self._is_transitioning: bool = False
+        self._is_mashup: bool = False
+        self._mashup_balance: float = 0.5
         self._switching_source: bool = False
         self._fade_duration_ms: int = 10_000
         self._fade_elapsed_ms: int = 0
@@ -131,6 +135,25 @@ class SetAudioPreviewController(QObject):
     def current_path(self) -> str:
         return self._current_path
 
+    @property
+    def mashup_balance(self) -> float:
+        return self._mashup_balance
+
+    def _apply_mashup_volumes(self) -> None:
+        bal = max(0.0, min(1.0, float(self._mashup_balance)))
+        vol_a = self._master_volume * math.cos(bal * math.pi / 2.0)
+        vol_b = self._master_volume * math.sin(bal * math.pi / 2.0)
+        if self.audio_a is not None:
+            self.audio_a.setVolume(max(0.0, min(1.0, vol_a)))
+        if self.audio_b is not None:
+            self.audio_b.setVolume(max(0.0, min(1.0, vol_b)))
+
+    def set_mashup_balance(self, balance: float) -> None:
+        """Set dual-deck mashup crossfader balance (0.0 = Deck A solo, 0.5 = 50/50, 1.0 = Deck B solo)."""
+        self._mashup_balance = max(0.0, min(1.0, float(balance)))
+        if self._is_mashup:
+            self._apply_mashup_volumes()
+
     def _set_state(self, new_state: str) -> None:
         if new_state != self._state:
             self._state = new_state
@@ -175,7 +198,15 @@ class SetAudioPreviewController(QObject):
         ):
             self._apply_pending_seek(deck_name)
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
-            if not self._is_transitioning and deck_name == self._active_deck:
+            if self._is_mashup:
+                other = self.deck_b if deck_name == "a" else self.deck_a
+                if (
+                    other is None
+                    or other.playbackState() != QMediaPlayer.PlaybackState.PlayingState
+                ):
+                    self._is_mashup = False
+                    self._set_state("stopped")
+            elif not self._is_transitioning and deck_name == self._active_deck:
                 self._set_state("stopped")
 
     def _on_deck_duration(self, deck_name: str, duration: int) -> None:
@@ -196,6 +227,22 @@ class SetAudioPreviewController(QObject):
         if QMediaPlayer is None:
             return
         if self._is_transitioning or self._switching_source:
+            return
+        if self._is_mashup:
+            if playback_state == QMediaPlayer.PlaybackState.PlayingState:
+                self._set_state("mashup")
+            elif playback_state == QMediaPlayer.PlaybackState.StoppedState:
+                a_stopped = (
+                    self.deck_a is None
+                    or self.deck_a.playbackState() == QMediaPlayer.PlaybackState.StoppedState
+                )
+                b_stopped = (
+                    self.deck_b is None
+                    or self.deck_b.playbackState() == QMediaPlayer.PlaybackState.StoppedState
+                )
+                if a_stopped and b_stopped:
+                    self._is_mashup = False
+                    self._set_state("stopped")
             return
         if deck_name != self._active_deck:
             return
@@ -219,6 +266,7 @@ class SetAudioPreviewController(QObject):
 
         self._fade_timer.stop()
         self._is_transitioning = False
+        self._is_mashup = False
         if self.deck_b is not None:
             self.deck_b.stop()
             self.deck_b.setSource(QUrl())
@@ -255,11 +303,16 @@ class SetAudioPreviewController(QObject):
             self.error_occurred.emit("QtMultimedia audio playback is unavailable.")
             return
 
-        if self._state in ("playing", "transition"):
+        if self._state in ("playing", "transition", "mashup"):
             if self._is_transitioning:
                 self._fade_elapsed_ms = self._current_fade_elapsed_ms()
                 self._fade_started_mono = None
                 self._fade_timer.stop()
+                if self.deck_a is not None:
+                    self.deck_a.pause()
+                if self.deck_b is not None:
+                    self.deck_b.pause()
+            elif self._is_mashup:
                 if self.deck_a is not None:
                     self.deck_a.pause()
                 if self.deck_b is not None:
@@ -280,6 +333,13 @@ class SetAudioPreviewController(QObject):
                 self._fade_started_mono = time.monotonic()
                 self._fade_timer.start()
                 self._set_state("transition")
+            elif self._is_mashup:
+                self._apply_mashup_volumes()
+                if self.deck_a is not None:
+                    self.deck_a.play()
+                if self.deck_b is not None:
+                    self.deck_b.play()
+                self._set_state("mashup")
             else:
                 player = self._active_player()
                 if player is not None:
@@ -297,6 +357,7 @@ class SetAudioPreviewController(QObject):
         self._fade_started_mono = None
         self._fade_elapsed_ms = 0
         self._is_transitioning = False
+        self._is_mashup = False
         self._pending_seek_a = None
         self._pending_seek_b = None
         self._pending_tail_offset_a = None
@@ -348,11 +409,84 @@ class SetAudioPreviewController(QObject):
                 self.audio_a.setVolume(self._master_volume * (1.0 - t))
             if self.audio_b is not None:
                 self.audio_b.setVolume(self._master_volume * t)
+        elif self._is_mashup:
+            self._apply_mashup_volumes()
         else:
             if self._active_deck == "b" and self.audio_b is not None:
                 self.audio_b.setVolume(self._master_volume)
             elif self.audio_a is not None:
                 self.audio_a.setVolume(self._master_volume)
+
+    def preview_mashup(
+        self,
+        path_a: str,
+        path_b: str,
+        *,
+        start_a_ms: float = 0.0,
+        start_b_ms: float = 0.0,
+        balance: float = 0.5,
+        label_a: str = "",
+        label_b: str = "",
+    ) -> None:
+        """Play Deck A and Deck B simultaneously with live equal-power crossfader balance."""
+        if not path_a or not Path(path_a).is_file():
+            self.error_occurred.emit(f"Mashup Track A not found: {path_a or '(empty)'}")
+            return
+        if not path_b or not Path(path_b).is_file():
+            self.error_occurred.emit(f"Mashup Track B not found: {path_b or '(empty)'}")
+            return
+        if (
+            not self._available
+            or self.deck_a is None
+            or self.deck_b is None
+            or self.audio_a is None
+            or self.audio_b is None
+        ):
+            self.error_occurred.emit("QtMultimedia audio playback is unavailable in this environment.")
+            return
+
+        self._fade_timer.stop()
+        self._fade_started_mono = None
+        self._fade_elapsed_ms = 0
+        self._is_transitioning = False
+        self._is_mashup = True
+        self._mashup_balance = max(0.0, min(1.0, float(balance)))
+
+        disp_a = label_a.strip() or Path(path_a).name
+        disp_b = label_b.strip() or Path(path_b).name
+        self._current_title = f"Mashup: {disp_a} + {disp_b}"
+        self._current_path = path_a
+        self._path_b = path_b
+        self._active_deck = "a"
+
+        start_a = max(0, int(start_a_ms))
+        start_b = max(0, int(start_b_ms))
+        self._pending_tail_offset_a = None
+        self._pending_seek_a = start_a if start_a > 0 else None
+        self._pending_seek_b = start_b if start_b > 0 else None
+
+        self._switching_source = True
+        try:
+            self.deck_a.stop()
+            self.deck_b.stop()
+
+            self._apply_mashup_volumes()
+
+            self.deck_a.setSource(QUrl.fromLocalFile(str(Path(path_a).resolve())))
+            if self._pending_seek_a:
+                self.deck_a.setPosition(self._pending_seek_a)
+
+            self.deck_b.setSource(QUrl.fromLocalFile(str(Path(path_b).resolve())))
+            if self._pending_seek_b:
+                self.deck_b.setPosition(self._pending_seek_b)
+
+            self.deck_a.play()
+            self.deck_b.play()
+        finally:
+            self._switching_source = False
+
+        self._set_state("mashup")
+        self.track_loaded.emit(self._current_title)
 
     def preview_transition(
         self,
@@ -383,6 +517,7 @@ class SetAudioPreviewController(QObject):
             return
 
         self._fade_timer.stop()
+        self._is_mashup = False
         self._is_transitioning = True
         self.deck_a.stop()
         self.deck_b.stop()
@@ -467,6 +602,7 @@ class SetAudioPreviewController(QObject):
         self._fade_started_mono = None
         self._fade_elapsed_ms = 0
         self._is_transitioning = False
+        self._is_mashup = False
         self._pending_seek_a = None
         self._pending_seek_b = None
         self._pending_tail_offset_a = None
@@ -717,7 +853,7 @@ class AudioPreviewBar(QFrame):
         self.status_badge.style().unpolish(self.status_badge)
         self.status_badge.style().polish(self.status_badge)
 
-        if state in ("playing", "transition"):
+        if state in ("playing", "transition", "mashup"):
             self.play_pause_btn.setText("Pause")
         else:
             self.play_pause_btn.setText("Play")
