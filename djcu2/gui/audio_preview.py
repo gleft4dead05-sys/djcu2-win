@@ -610,7 +610,7 @@ class AudioPreviewBar(QFrame):
         cue_row.addWidget(cue_caption)
 
         self._cue_container = QWidget(self)
-        self._cue_flow = _FlowLayout(self._cue_container, spacing=4)
+        self._cue_flow = _FlowLayout(self._cue_container, spacing=6)
         self._empty_cues_label = QLabel("Select a track to jump to cues")
         self._empty_cues_label.setObjectName("MutedLabel")
         self._cue_flow.addWidget(self._empty_cues_label)
@@ -753,7 +753,10 @@ class AudioPreviewBar(QFrame):
             if item is not None:
                 w = item.widget()
                 if w is not None:
+                    w.hide()
+                    w.setParent(None)
                     w.deleteLater()
+        self._cue_flow.invalidate()
 
     def _retire_waveform_worker(self) -> None:
         if self._waveform_worker is None:
@@ -896,9 +899,11 @@ class AudioPreviewBar(QFrame):
             hex_col = cue.color.to_hex()
             btn.setStyleSheet(
                 f"QPushButton {{ border: 1px solid {hex_col}; background-color: {COLORS['bg_elevated']}; "
-                f"border-radius: 10px; padding: 2px 8px; font-size: 11px; }}"
+                f"border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600; }}"
                 f"QPushButton:hover {{ background-color: {COLORS['bg_hover']}; }}"
             )
+        btn.ensurePolished()
+        btn.setMinimumWidth(btn.sizeHint().width() + 2)
         pos = cue.position_ms
         btn.clicked.connect(lambda _checked=False, target=pos: self._jump_to_ms(target))
         return btn

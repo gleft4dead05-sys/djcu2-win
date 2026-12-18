@@ -2,6 +2,46 @@
 
 All notable changes to **DJCU2-Win** are documented in this file.
 
+## [2.1.0] - 2026-12-18
+
+### Added
+- **3-Band RGB DJ Waveforms:**
+  - New core waveform engine ([waveform.py](djcu2/core/waveform.py)) supporting instant decoding of stored Rekordbox/Engine DJ RGB overview waveforms (`waveform_overview_rgb_b64`, `waveform_overview_rgb`, `engine_overview_waveform`), fast stdlib 16-bit PCM `.wav` analysis, and universal audio decoding (`.mp3`, `.flac`, `.m4a`, `.aiff`, `.ogg`, `.aac`) via bundled FFmpeg (`imageio-ffmpeg`).
+  - Splits audio into normalized Low (<250 Hz), Mid (250–2200 Hz), and High (>2200 Hz) bands with a thread-safe 256-entry LRU cache and asynchronous `WaveformWorker(QThread)` loading.
+  - Interactive `WaveformWidget` ([waveform_widget.py](djcu2/gui/waveform_widget.py)) with **3-Band RGB**, **Classic Blue**, and **Neon Spectrum** color modes, click/drag scrubbing, playhead cursor, beatgrid lines, loop spans, Hot Cue / Memory Cue flags, and Mix-In (`IN`) / Mix-Out (`OUT`) markers.
+  - Integrated into the **Library Converter** `CueTimelineWidget` inspector and the shared `AudioPreviewBar` across **Set Designer** and **Music Discovery**.
+- **DJ Set Designer:**
+  - Camelot harmonic compatibility scoring (same key, ±1 adjacent, relative major/minor, diagonal, energy boost/drop, clash detection), BPM stretch/half-time/double-time checks, and 5 target energy curve presets (*Warmup -> Peak -> Cooldown*, *Rising Warmup*, *Peak-Time Club*, *Rollercoaster*, *Chill Lounge*).
+  - **Auto-Design Set** & **Smart Reorder**, **Compatible Next Tracks** live pool filtering, interactive **Set Flow Timeline**, and **Mix-In / Mix-Out** cue assignment with transition overlap & style controls.
+  - **Playlist-Anchored Set Design:** **Load As-Is** or **Design Around** an existing playlist (preserve order, harmonic reorder, or expand with smooth bridge tracks from your full library).
+  - **Write New Playlist to DJ Apps:** Safely merge designed sets into existing Rekordbox XML/USB, Engine DJ, Traktor, Serato, VirtualDJ, djay Pro, iTunes XML, or DJCU Archive targets with automatic backups, optional embedded Mix-In/Mix-Out cues, and a live **Export Status Bar** with `View Report`.
+  - Dual-deck `QtMultimedia` audio & crossfade transition preview, JSON set save/load, M3U8 & HTML/Markdown set sheet exports, and `djcu2 set` CLI subcommands (`design`, `analyze`, `write`, `export`).
+- **Music Discovery:**
+  - **Local Crate Digging** (*Similar in My Library*, *Hidden Gems* with low play counts) and **Untracked Folder Scanner** (reading ID3/FLAC/MP4/Ogg tags via `mutagen` while excluding tracks already in your library).
+  - **Zero-Key Online Discovery:** Queries Deezer & Apple/iTunes Search APIs with harmonic/BPM matching, 30-second streaming previews inside the `AudioPreviewBar`, and store search links (Beatport, Bandcamp, Traxsource, Juno Download, Discogs).
+  - Persistent **Crate Wishlist** (`%LOCALAPPDATA%\DJCU2-Win\wishlist.json`) with JSON save/load and Markdown/CSV exports, plus one-click **Discover Similar** and **Add to Set Designer** handoffs.
+
+### Changed
+- Updated `AudioPreviewBar` cue layout to flush cleared placeholder labels immediately and prevent cue pill horizontal overlap.
+- Updated `packaging/djcu2.spec` to include `PySide6.QtMultimedia` for audio preview playback in frozen builds.
+- Expanded automated test suite to **145 passing tests** across core adapters, USB sync, loudness, Set Designer, Music Discovery, waveforms, and offscreen PySide6 GUI workflows.
+
+### Screenshots
+
+#### Library Converter & 3-Band RGB Waveform Inspector
+![Library Converter with 3-Band RGB Waveform Inspector](docs/screenshots/library-converter-waveforms.png)
+
+#### Set Designer, Energy Timeline & Audio Preview Waveform
+![Set Designer with Energy Curve and Waveform Preview](docs/screenshots/set-designer-waveforms.png)
+
+#### Music Discovery & Crate Wishlist
+![Music Discovery Tab with Crate Wishlist and Waveform Preview](docs/screenshots/music-discovery.png)
+
+#### Dual Rekordbox + Engine DJ USB Sync
+![Dual Rekordbox + Engine DJ Single-Copy USB Sync](docs/screenshots/dual-usb-sync.png)
+
+---
+
 ## [2.0.0] - 2026-12-15
 
 ### Added

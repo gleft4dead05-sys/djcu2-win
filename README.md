@@ -1,6 +1,24 @@
 # DJCU2-Win (DJ Conversion Utility 2 for Windows)
 
-A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems.
+A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, and **3-Band RGB DJ Waveforms**.
+
+## Screenshots
+
+| Library Converter & 3-Band RGB Waveforms | Set Designer & Flow Timeline |
+| --- | --- |
+| ![Library Converter Waveforms](docs/screenshots/library-converter-waveforms.png) | ![Set Designer Waveforms](docs/screenshots/set-designer-waveforms.png) |
+
+| Music Discovery & Crate Wishlist | Dual Rekordbox + Engine DJ USB Sync |
+| --- | --- |
+| ![Music Discovery](docs/screenshots/music-discovery.png) | ![Dual USB Sync](docs/screenshots/dual-usb-sync.png) |
+
+## Key Features
+
+- **9 DJ Ecosystems (Read & Write)** with hierarchy-preserved playlist parity and automated backups.
+- **3-Band RGB DJ Waveforms** in the Cue & Grid Inspector and Audio Preview Bar (`RGB`, `Blue`, `Neon` modes; interactive scrubbing; cues, loops, beatgrids, and Mix-In/Mix-Out markers).
+- **DJ Set Designer** with Camelot harmonic + BPM scoring, 5 energy curve presets, playlist-anchored design (`Load As-Is` / `Design Around`), dual-deck audio/transition preview, and direct **Write New Playlist to DJ Apps** export.
+- **Music Discovery** for local crate digging, untracked audio folder scanning, zero-key Deezer/iTunes online search with 30-second previews, buy links, and persistent Crate Wishlist.
+- **Dual Rekordbox + Engine DJ USB Sync** with shared single-copy audio pool and two-pass EBU R128 volume normalization via bundled FFmpeg.
 
 ## Supported Formats
 
