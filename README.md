@@ -105,6 +105,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
 ```
 
 Outputs are written to `dist\`:
-- `dist\DJCU2-Win-v2.0.0-win-x64\` (portable extracted app folder)
-- `dist\DJCU2-Win-v2.0.0-win-x64.zip` (distributable portable archive)
-- `dist\DJCU2-Win-v2.0.0-win-x64.zip.sha256` (SHA-256 checksum)
+- `dist\DJCU2-Win-v2.1.0-win-x64\` (portable extracted app folder)
+- `dist\DJCU2-Win-v2.1.0-win-x64.zip` (distributable portable archive)
+- `dist\DJCU2-Win-v2.1.0-win-x64.zip.sha256` (SHA-256 checksum)

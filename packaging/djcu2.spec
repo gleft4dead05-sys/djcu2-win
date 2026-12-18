@@ -88,7 +88,7 @@ gui_exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ICON_PATH),
-    version=str(CLI_VERSION_FILE),
+    version=str(VERSION_FILE),
 )
 
 cli_a = Analysis(
@@ -122,7 +122,7 @@ cli_exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ICON_PATH),
-    version=str(CLI_VERSION_FILE),
+    version=str(VERSION_FILE),
 )
 
 coll = COLLECT(
@@ -135,5 +135,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="DJCU2-Win-v2.0.0-win-x64",
+    name="DJCU2-Win-v2.1.0-win-x64",
 )
