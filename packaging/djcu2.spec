@@ -34,7 +34,6 @@ EXCLUDES = [
     "PySide6.Qt3DLogic",
     "PySide6.Qt3DExtras",
     "PySide6.Qt3DAnimation",
-    "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
     "PySide6.QtPdf",
     "PySide6.QtPdfWidgets",

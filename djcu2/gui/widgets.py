@@ -42,7 +42,9 @@ from djcu2.core.model import (
     TargetResult,
     Track,
 )
+from djcu2.core.waveform import WaveformData
 from djcu2.gui.theme import COLORS, apply_dark_title_bar
+from djcu2.gui.waveform_widget import WAVEFORM_COLOR_MODES, paint_waveform_bars
 
 DEFAULT_HOT_CUE_COLORS = [
     "#EF4444",  # Pad 1 - Red
@@ -341,7 +343,7 @@ class CuePadStrip(QWidget):
 
 
 class CueTimelineWidget(QWidget):
-    """Visual timeline ruler displaying cues, loops, and static/dynamic beatgrid markers."""
+    """Visual timeline ruler displaying waveforms, cues, loops, and beatgrid markers."""
 
     cue_clicked = Signal(object)
 
@@ -349,14 +351,44 @@ class CueTimelineWidget(QWidget):
         super().__init__(parent)
         self._track: Optional[Track] = None
         self._selected_cue: Optional[CuePoint] = None
-        self.setMinimumHeight(94)
+        self._waveform: Optional[WaveformData] = None
+        self._loading_waveform: bool = False
+        self._color_mode: str = "rgb"
+        self.setMinimumHeight(108)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
+
+    @property
+    def waveform(self) -> Optional[WaveformData]:
+        return self._waveform
+
+    @property
+    def color_mode(self) -> str:
+        return self._color_mode
 
     def set_track(self, track: Optional[Track]) -> None:
         self._track = track
         self._selected_cue = None
+        self._waveform = None
+        self._loading_waveform = False
         self.update()
+
+    def set_waveform(self, waveform: Optional[WaveformData]) -> None:
+        self._waveform = waveform
+        self._loading_waveform = False
+        self.update()
+
+    def set_waveform_loading(self, loading: bool) -> None:
+        self._loading_waveform = bool(loading)
+        self.update()
+
+    def set_color_mode(self, mode: str) -> None:
+        normalized = (mode or "rgb").strip().lower()
+        if normalized not in WAVEFORM_COLOR_MODES:
+            normalized = "rgb"
+        if normalized != self._color_mode:
+            self._color_mode = normalized
+            self.update()
 
     def set_selected_cue(self, cue: Optional[CuePoint]) -> None:
         self._selected_cue = cue
@@ -485,6 +517,22 @@ class CueTimelineWidget(QWidget):
                 QRectF(lane.right() - 190, 3, 188, 15),
                 Qt.AlignmentFlag.AlignRight,
                 badge_text,
+            )
+
+        # Draw 3-band RGB waveform bars inside lane (behind cues & loops)
+        if self._waveform is not None and not self._waveform.is_empty():
+            paint_waveform_bars(
+                painter,
+                lane.adjusted(2.0, 14.0, -2.0, -14.0),
+                self._waveform,
+                color_mode=self._color_mode,
+            )
+        elif self._loading_waveform:
+            painter.setPen(QColor(COLORS["accent"]))
+            painter.drawText(
+                QRectF(lane.left() + 6, lane.top() + 4, 180, 14),
+                Qt.AlignmentFlag.AlignLeft,
+                "Analyzing waveform...",
             )
 
         # Draw loop span regions

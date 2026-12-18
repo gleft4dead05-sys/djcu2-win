@@ -9,7 +9,7 @@ import sys
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QIcon
+from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -44,6 +45,7 @@ from djcu2.adapters import detect_all_sources, get_adapter
 from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
 from djcu2.core.backup import BackupManager
 from djcu2.core.demo import create_demo_library
+from djcu2.core.waveform import extract_waveform_from_track_extra, get_cached_waveform
 from djcu2.core.model import (
     ConversionOptions,
     ConversionReport,
@@ -56,7 +58,9 @@ from djcu2.core.model import (
     TargetResult,
     Track,
 )
-from djcu2.gui.theme import COLORS, apply_dark_title_bar, apply_theme
+from djcu2.gui.discovery_panel import MusicDiscoveryPanel
+from djcu2.gui.set_designer_panel import SetDesignerPanel
+from djcu2.gui.theme import COLORS, apply_dark_title_bar, apply_theme, get_stylesheet
 from djcu2.gui.usb_panel import DualUSBPanel
 from djcu2.gui.widgets import (
     BackupManagerDialog,
@@ -67,7 +71,7 @@ from djcu2.gui.widgets import (
     TargetCardWidget,
     make_badge,
 )
-from djcu2.gui.worker import ConvertWorker, ScanWorker
+from djcu2.gui.worker import ConvertWorker, ScanWorker, WaveformWorker
 
 
 class _PlaceholderAdapter(BaseAdapter):
@@ -130,6 +134,9 @@ class MainWindow(QMainWindow):
         self._path_remaps: list[PathRemapRule] = []
         self._scan_worker: Optional[ScanWorker] = None
         self._convert_worker: Optional[ConvertWorker] = None
+        self._waveform_worker: Optional[WaveformWorker] = None
+        self._retired_waveform_workers: list[WaveformWorker] = []
+        self._waveform_req_key: str = ""
         self._updating_tree = False
 
         self.last_report: Optional[ConversionReport] = None
@@ -147,7 +154,12 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self._build_ui(auto_detect=auto_detect)
-        apply_theme(widget=self)
+        app_inst = QApplication.instance()
+        if isinstance(app_inst, QApplication) and app_inst.styleSheet() == get_stylesheet():
+            self.setStyleSheet(get_stylesheet())
+            apply_dark_title_bar(self)
+        else:
+            apply_theme(widget=self)
 
         if auto_detect:
             self.refresh_detected_sources()
@@ -161,8 +173,22 @@ class MainWindow(QMainWindow):
         for worker in (self._scan_worker, self._convert_worker):
             if worker is not None and worker.isRunning():
                 worker.wait(5000)
+        if self._waveform_worker is not None and self._waveform_worker.isRunning():
+            self._waveform_worker.requestInterruption()
+            self._waveform_worker.wait(3000)
+        for worker in list(self._retired_waveform_workers):
+            if worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(3000)
+        self._retired_waveform_workers.clear()
         if hasattr(self, "dual_usb_panel") and self.dual_usb_panel is not None:
             self.dual_usb_panel.wait_for_worker(5000)
+        if hasattr(self, "set_designer_panel") and self.set_designer_panel is not None:
+            self.set_designer_panel.wait_for_export_worker(5000)
+            self.set_designer_panel.shutdown_audio()
+        if hasattr(self, "discovery_panel") and self.discovery_panel is not None:
+            self.discovery_panel.wait_for_worker(5000)
+            self.discovery_panel.shutdown_audio()
         super().closeEvent(event)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
@@ -300,8 +326,30 @@ class MainWindow(QMainWindow):
             parent=self,
         )
 
+        # Tab 2: Set Designer
+        self.set_designer_panel = SetDesignerPanel(
+            backup_dir=self._backup_dir,
+            parent=self,
+        )
+        self.set_designer_panel.send_to_dual_usb_requested.connect(
+            self._on_send_set_to_dual_usb
+        )
+        self.set_designer_panel.export_status_changed.connect(self.log_status)
+        self.set_designer_panel.discover_similar_requested.connect(
+            self.discover_similar_for_track
+        )
+
+        # Tab 3: Music Discovery
+        self.discovery_panel = MusicDiscoveryPanel(parent=self)
+        self.discovery_panel.add_track_to_set_requested.connect(
+            self._on_add_discovered_track_to_set
+        )
+        self.discovery_panel.status_message.connect(self.log_status)
+
         self.mode_tabs.addTab(converter_tab, "Library Converter")
         self.mode_tabs.addTab(self.dual_usb_panel, "Dual USB (Rekordbox + Engine)")
+        self.mode_tabs.addTab(self.set_designer_panel, "Set Designer")
+        self.mode_tabs.addTab(self.discovery_panel, "Music Discovery")
         outer_layout.addWidget(self.mode_tabs, 1)
 
     def _build_top_source_bar(self) -> QFrame:
@@ -404,7 +452,19 @@ class MainWindow(QMainWindow):
         self.playlist_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.playlist_tree.setColumnWidth(1, 34)
         self.playlist_tree.itemChanged.connect(self._on_playlist_item_changed)
+        self.playlist_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.playlist_tree.customContextMenuRequested.connect(self._on_playlist_context_menu)
         layout.addWidget(self.playlist_tree, 1)
+
+        self.design_playlist_set_btn = QPushButton("Design Set from Playlist")
+        self.design_playlist_set_btn.setProperty("variant", "secondary")
+        self.design_playlist_set_btn.setToolTip(
+            "Open the highlighted or checked playlist in the Set Designer tab and design around it"
+        )
+        self.design_playlist_set_btn.clicked.connect(
+            lambda: self.design_set_from_selected_playlist(auto_design=True, mode="expand")
+        )
+        layout.addWidget(self.design_playlist_set_btn)
 
         return panel
 
@@ -430,6 +490,15 @@ class MainWindow(QMainWindow):
         self.track_count_label = QLabel("0 tracks")
         self.track_count_label.setObjectName("BadgeLabel")
         search_row.addWidget(self.track_count_label)
+
+        self.discover_track_btn = QPushButton("Discover Similar")
+        self.discover_track_btn.setProperty("variant", "secondary")
+        self.discover_track_btn.setStyleSheet("padding: 4px 10px;")
+        self.discover_track_btn.setToolTip("Open Music Discovery seeded with the selected track")
+        self.discover_track_btn.clicked.connect(
+            lambda: self._discover_similar_from_track_table(mode="similar_local")
+        )
+        search_row.addWidget(self.discover_track_btn)
         t_layout.addLayout(search_row)
 
         self.track_table = QTableWidget(0, 8)
@@ -453,6 +522,8 @@ class MainWindow(QMainWindow):
         self.track_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.track_table.setAlternatingRowColors(True)
         self.track_table.itemSelectionChanged.connect(self._on_track_selection_changed)
+        self.track_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.track_table.customContextMenuRequested.connect(self._on_track_context_menu)
         t_layout.addWidget(self.track_table, 1)
 
         splitter.addWidget(table_container)
@@ -478,11 +549,24 @@ class MainWindow(QMainWindow):
 
         self.inspector_grid_badge = make_badge("No Grid")
         insp_hdr.addWidget(self.inspector_grid_badge)
+
+        self.inspector_waveform_mode_combo = QComboBox()
+        self.inspector_waveform_mode_combo.setToolTip("Waveform color mode")
+        self.inspector_waveform_mode_combo.addItem("RGB", "rgb")
+        self.inspector_waveform_mode_combo.addItem("Blue", "blue")
+        self.inspector_waveform_mode_combo.addItem("Neon", "neon")
+        self.inspector_waveform_mode_combo.setFixedWidth(72)
+        insp_hdr.addWidget(self.inspector_waveform_mode_combo)
         i_layout.addLayout(insp_hdr)
 
         self.cue_pad_strip = CuePadStrip(self)
         self.cue_timeline = CueTimelineWidget(self)
         self.cue_pad_strip.cue_clicked.connect(self.cue_timeline.set_selected_cue)
+        self.inspector_waveform_mode_combo.currentIndexChanged.connect(
+            lambda _idx: self.cue_timeline.set_color_mode(
+                str(self.inspector_waveform_mode_combo.currentData() or "rgb")
+            )
+        )
 
         i_layout.addWidget(self.cue_pad_strip)
         i_layout.addWidget(self.cue_timeline)
@@ -819,6 +903,25 @@ class MainWindow(QMainWindow):
             self._update_inspector(None)
         self._update_summary()
         self._sync_usb_panel_library()
+        if hasattr(self, "set_designer_panel") and self.set_designer_panel is not None:
+            self.set_designer_panel.set_library(self._library)
+        if hasattr(self, "discovery_panel") and self.discovery_panel is not None:
+            self.discovery_panel.set_library(self._library)
+
+    def _on_send_set_to_dual_usb(self, set_library: Library) -> None:
+        if not hasattr(self, "dual_usb_panel") or self.dual_usb_panel is None:
+            return
+        total_pl = sum(1 for _ in set_library.root_playlist.iter_playlists())
+        selected_pl = [p for p, _ in set_library.root_playlist.iter_playlists()]
+        self.dual_usb_panel.set_source_library(
+            set_library,
+            selected_playlists=selected_pl,
+            total_playlists=total_pl,
+        )
+        self.mode_tabs.setCurrentWidget(self.dual_usb_panel)
+        self.log_status(
+            f"Loaded designed set ({len(set_library.tracks)} track(s)) into Dual USB tab."
+        )
 
     def _sync_usb_panel_library(self) -> None:
         if not hasattr(self, "dual_usb_panel") or self.dual_usb_panel is None:
@@ -937,6 +1040,121 @@ class MainWindow(QMainWindow):
         self._refresh_track_table()
         self._update_summary()
         self._sync_usb_panel_playlists()
+
+    def _target_playlist_path_for_set_designer(self) -> Optional[str]:
+        cur = self.playlist_tree.currentItem()
+        if cur is not None:
+            is_folder = bool(cur.data(0, Qt.ItemDataRole.UserRole + 1))
+            path = cur.data(0, Qt.ItemDataRole.UserRole)
+            if not is_folder and path:
+                return str(path)
+        checked = self.get_selected_playlist_paths()
+        if checked:
+            return checked[0]
+        if self._library is not None:
+            all_pls = [p for p, _ in self._library.root_playlist.iter_playlists()]
+            if all_pls:
+                return all_pls[0]
+        return None
+
+    def _on_playlist_context_menu(self, pos) -> None:
+        item = self.playlist_tree.itemAt(pos)
+        if item is None:
+            return
+        is_folder = bool(item.data(0, Qt.ItemDataRole.UserRole + 1))
+        path = item.data(0, Qt.ItemDataRole.UserRole)
+        if is_folder or not path:
+            return
+        self.playlist_tree.setCurrentItem(item)
+
+        menu = QMenu(self)
+        act_expand = QAction("Design Set Around Playlist (Expand && Bridge)", self)
+        act_expand.triggered.connect(
+            lambda: self.design_set_from_selected_playlist(auto_design=True, mode="expand")
+        )
+        act_reorder = QAction("Optimize Playlist Order Only", self)
+        act_reorder.triggered.connect(
+            lambda: self.design_set_from_selected_playlist(auto_design=True, mode="reorder_only")
+        )
+        act_asis = QAction("Load Playlist As-Is in Set Designer", self)
+        act_asis.triggered.connect(
+            lambda: self.design_set_from_selected_playlist(auto_design=False)
+        )
+        menu.addAction(act_expand)
+        menu.addAction(act_reorder)
+        menu.addAction(act_asis)
+        menu.exec(self.playlist_tree.viewport().mapToGlobal(pos))
+
+    def design_set_from_selected_playlist(
+        self,
+        *,
+        auto_design: bool = True,
+        mode: str = "expand",
+    ) -> Optional[str]:
+        """Load the highlighted/checked playlist into the Set Designer tab and switch to it."""
+        if self._library is None:
+            QMessageBox.information(
+                self, "No Library Loaded", "Load the Demo Library or scan a library first."
+            )
+            return None
+        pl_path = self._target_playlist_path_for_set_designer()
+        if not pl_path:
+            QMessageBox.information(
+                self, "No Playlist Available", "Select a non-folder playlist first."
+            )
+            return None
+        self.set_designer_panel.open_playlist_in_designer(
+            pl_path,
+            auto_design=auto_design,
+            mode=mode,
+        )
+        self.mode_tabs.setCurrentWidget(self.set_designer_panel)
+        self.log_status(f"Opened playlist '{pl_path}' in Set Designer ({mode}).")
+        return pl_path
+
+    def _selected_browser_track(self) -> Optional[Track]:
+        rows = self.track_table.selectionModel().selectedRows()
+        if not rows:
+            return self._filtered_tracks[0] if self._filtered_tracks else None
+        r = rows[0].row()
+        if 0 <= r < len(self._filtered_tracks):
+            return self._filtered_tracks[r]
+        return None
+
+    def _discover_similar_from_track_table(self, *, mode: str = "similar_local") -> None:
+        tr = self._selected_browser_track()
+        if tr is None:
+            QMessageBox.information(self, "Select a Track", "Load a library and select a track first.")
+            return
+        self.discover_similar_for_track(tr, mode=mode)
+
+    def _on_track_context_menu(self, pos) -> None:
+        item = self.track_table.itemAt(pos)
+        if item is not None:
+            self.track_table.selectRow(item.row())
+        tr = self._selected_browser_track()
+        if tr is None:
+            return
+        menu = QMenu(self)
+        act_local = QAction("Discover Similar (In Library)", self)
+        act_local.triggered.connect(lambda: self.discover_similar_for_track(tr, mode="similar_local"))
+        act_online = QAction("Discover Similar Online (New Tracks)", self)
+        act_online.triggered.connect(lambda: self.discover_similar_for_track(tr, mode="online"))
+        menu.addAction(act_local)
+        menu.addAction(act_online)
+        menu.exec(self.track_table.viewport().mapToGlobal(pos))
+
+    def discover_similar_for_track(self, track: Track, *, mode: str = "similar_local") -> None:
+        """Open the Music Discovery tab seeded with ``track``."""
+        if not hasattr(self, "discovery_panel") or self.discovery_panel is None:
+            return
+        self.mode_tabs.setCurrentWidget(self.discovery_panel)
+        self.discovery_panel.discover_from_seed(track, mode=mode)
+        self.log_status(f"Discovering tracks similar to '{track.title}' ({mode}).")
+
+    def _on_add_discovered_track_to_set(self, track: Track) -> None:
+        self.set_designer_panel.append_track_to_set(track)
+        self.log_status(f"Added discovered track '{track.title}' to Set Designer.")
 
     def get_selected_playlist_paths(self) -> list[str]:
         """Return slash-paths of all checked leaf playlists."""
@@ -1071,6 +1289,71 @@ class MainWindow(QMainWindow):
                 self.inspector_grid_badge.setProperty("tone", "")
         self.inspector_grid_badge.style().unpolish(self.inspector_grid_badge)
         self.inspector_grid_badge.style().polish(self.inspector_grid_badge)
+        self._request_inspector_waveform(track)
+
+    def _retire_inspector_waveform_worker(self) -> None:
+        if self._waveform_worker is None:
+            return
+        w = self._waveform_worker
+        self._waveform_worker = None
+        if w.isRunning():
+            w.requestInterruption()
+            self._retired_waveform_workers.append(w)
+            w.finished.connect(lambda wk=w: self._cleanup_retired_waveform_worker(wk))
+        else:
+            w.deleteLater()
+
+    def _cleanup_retired_waveform_worker(self, worker: WaveformWorker) -> None:
+        if worker in self._retired_waveform_workers:
+            self._retired_waveform_workers.remove(worker)
+        worker.deleteLater()
+
+    def _request_inspector_waveform(self, track: Optional[Track]) -> None:
+        self._retire_inspector_waveform_worker()
+        if track is None:
+            self._waveform_req_key = ""
+            return
+
+        req_key = f"{track.track_id}|{track.file_path}"
+        self._waveform_req_key = req_key
+
+        stored = extract_waveform_from_track_extra(track)
+        if stored is not None:
+            self.cue_timeline.set_waveform(stored)
+            return
+
+        raw_path = (track.file_path or "").strip()
+        if not raw_path or raw_path.lower().startswith(("http://", "https://")):
+            return
+
+        cached = get_cached_waveform(raw_path)
+        if cached is not None:
+            self.cue_timeline.set_waveform(cached)
+            return
+
+        try:
+            exists = Path(raw_path).is_file()
+        except OSError:
+            exists = False
+        if not exists:
+            return
+
+        self.cue_timeline.set_waveform_loading(True)
+        worker = WaveformWorker(track, req_key, parent=self)
+        worker.waveform_ready.connect(self._on_inspector_waveform_ready)
+        worker.failed.connect(self._on_inspector_waveform_failed)
+        self._waveform_worker = worker
+        worker.start()
+
+    def _on_inspector_waveform_ready(self, req_key: str, wf: object) -> None:
+        if req_key != self._waveform_req_key:
+            return
+        self.cue_timeline.set_waveform(wf)  # type: ignore[arg-type]
+
+    def _on_inspector_waveform_failed(self, req_key: str, _err: str) -> None:
+        if req_key != self._waveform_req_key:
+            return
+        self.cue_timeline.set_waveform_loading(False)
 
     # ------------------------------------------------------------------
     # Options & Dialogs

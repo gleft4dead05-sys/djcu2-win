@@ -22,6 +22,18 @@ from djcu2.core.model import (
     NormalizationMode,
     PathRemapRule,
 )
+from djcu2.core.set_designer import (
+    DJSet,
+    EnergyCurvePreset,
+    analyze_set,
+    auto_order_set,
+    build_set_library,
+    design_set_around_playlist,
+    export_m3u8,
+    export_set_sheet_html,
+    export_set_sheet_markdown,
+    write_set_to_dj_apps,
+)
 from djcu2.core.usb import (
     DualUSBOptions,
     DualUSBSyncEngine,
@@ -344,6 +356,160 @@ def _cmd_usb_sync(args: argparse.Namespace) -> int:
     return 0 if report.success else 1
 
 
+def _cmd_set_design(args: argparse.Namespace) -> int:
+    if args.demo:
+        lib = create_demo_library()
+    elif args.source_format and args.source:
+        src_fmt = _parse_format(args.source_format)
+        lib = get_adapter(src_fmt).read(args.source)
+    else:
+        print("Error: --from and --source are required unless --demo is passed.", file=sys.stderr)
+        return 2
+
+    if getattr(args, "around_playlist", None):
+        preset = EnergyCurvePreset(args.preset)
+        dj_set = design_set_around_playlist(
+            lib,
+            args.around_playlist,
+            mode=args.playlist_mode,
+            preset=preset,
+            target_duration_min=args.duration_min,
+            default_overlap_sec=args.overlap_sec,
+            name=args.name,
+            max_bridge_tracks=args.max_bridges,
+            preserve_anchor_order=bool(args.preserve_playlist_order),
+        )
+    else:
+        if getattr(args, "playlist", None):
+            lib = lib.filter_by_playlists(set(args.playlist))
+
+        preset = EnergyCurvePreset(args.preset)
+        set_name = args.name or f"Auto-Designed Set ({preset.value})"
+        dj_set = auto_order_set(
+            list(lib.tracks.values()),
+            name=set_name,
+            preset=preset,
+            start_track_id=args.start_track,
+            target_duration_min=args.duration_min,
+            default_overlap_sec=args.overlap_sec,
+        )
+    analysis = analyze_set(dj_set, lib)
+
+    exports: dict = {}
+    if args.save_set:
+        saved_path = dj_set.save_json(args.save_set)
+        exports["set_json"] = str(saved_path)
+    if args.export_m3u8:
+        m3u_path = export_m3u8(dj_set, lib, args.export_m3u8)
+        exports["m3u8"] = str(m3u_path)
+    if args.export_sheet_md:
+        md_path = Path(args.export_sheet_md)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(export_set_sheet_markdown(dj_set, lib), encoding="utf-8")
+        exports["sheet_md"] = str(md_path)
+    if args.export_sheet_html:
+        html_path = Path(args.export_sheet_html)
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        html_path.write_text(export_set_sheet_html(dj_set, lib), encoding="utf-8")
+        exports["sheet_html"] = str(html_path)
+
+    exit_code = 0
+    report = None
+    if args.to:
+        targets = [_parse_target_spec(spec, args.out_dir) for spec in args.to]
+        report = write_set_to_dj_apps(
+            dj_set,
+            lib,
+            targets,
+            playlist_name=getattr(args, "playlist_name", None),
+            folder_path=getattr(args, "folder", None),
+            embed_mix_cues=not getattr(args, "no_mix_cues", False),
+            incremental_merge=not getattr(args, "no_merge", False),
+            ensure_unique_playlist=not getattr(args, "overwrite_playlist", False),
+            create_backup=not args.no_backup,
+            backup_dir=args.backup_dir,
+            dry_run=args.dry_run,
+            key_format=args.key_format,
+        )
+        exports["conversion_report"] = report.to_dict()
+        if not all(r.success for r in report.results):
+            exit_code = 1
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "set": dj_set.to_dict(),
+                    "analysis": analysis.to_dict(),
+                    "exports": exports,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(export_set_sheet_markdown(dj_set, lib))
+        for label, out_path in exports.items():
+            if label != "conversion_report":
+                print(f"Exported {label}: {out_path}")
+        if report is not None:
+            print(report.to_markdown())
+
+    return exit_code
+
+
+def _cmd_set_write(args: argparse.Namespace) -> int:
+    set_path = Path(args.set_file)
+    if not set_path.is_file():
+        print(f"Error: Set file not found: {set_path}", file=sys.stderr)
+        return 2
+    dj_set = DJSet.load_json(set_path)
+
+    if args.demo:
+        lib = create_demo_library()
+    elif args.source_format and args.source:
+        src_fmt = _parse_format(args.source_format)
+        lib = get_adapter(src_fmt).read(args.source)
+    else:
+        print("Error: --from and --source are required unless --demo is passed.", file=sys.stderr)
+        return 2
+
+    targets: list[tuple[FormatId, str]] = [
+        _parse_target_spec(spec, args.out_dir) for spec in (args.to or [])
+    ]
+    if getattr(args, "all_detected", False):
+        seen_targets = {(fmt, str(Path(p))) for fmt, p in targets}
+        for fmt, paths in detect_all_sources().items():
+            if not paths:
+                continue
+            adapter = get_adapter(fmt)
+            if not adapter.capabilities.can_write:
+                continue
+            key = (fmt, str(Path(paths[0])))
+            if key not in seen_targets:
+                targets.append(key)
+                seen_targets.add(key)
+
+    if not targets:
+        print("Error: Specify at least one --to target or --all-detected.", file=sys.stderr)
+        return 2
+
+    report = write_set_to_dj_apps(
+        dj_set,
+        lib,
+        targets,
+        playlist_name=args.playlist_name,
+        folder_path=args.folder,
+        embed_mix_cues=not args.no_mix_cues,
+        incremental_merge=not args.no_merge,
+        ensure_unique_playlist=not args.overwrite_playlist,
+        create_backup=not args.no_backup,
+        backup_dir=args.backup_dir,
+        dry_run=args.dry_run,
+        key_format=args.key_format,
+    )
+    return _output_report(report, args)
+
+
 def _add_common_conversion_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--playlist", action="append", default=None, help="Select playlist path (repeatable)")
     p.add_argument("--no-merge", action="store_true", help="Overwrite target instead of incremental merge")
@@ -482,6 +648,85 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_conversion_flags(p_usb_sync)
     p_usb_sync.set_defaults(func=_cmd_usb_sync)
 
+    p_set = sub.add_parser("set", help="Design, analyze, and export harmonic DJ sets")
+    parser._set_subparser = p_set  # type: ignore[attr-defined]
+    set_sub = p_set.add_subparsers(dest="set_command")
+
+    p_set_design = set_sub.add_parser("design", help="Auto-order and export a DJ set from a library or demo")
+    p_set_design.add_argument("--demo", action="store_true", help="Use built-in 12-track demo library")
+    p_set_design.add_argument("--from", dest="source_format", default=None, help="Source format ID")
+    p_set_design.add_argument("--source", default=None, help="Source file or directory path")
+    p_set_design.add_argument("--playlist", action="append", default=None, help="Filter source to playlist path(s)")
+    p_set_design.add_argument(
+        "--around-playlist",
+        default=None,
+        help="Design a set around an existing playlist (keeps playlist tracks as anchors and uses the full library for bridges/expansion)",
+    )
+    p_set_design.add_argument(
+        "--playlist-mode",
+        default="expand",
+        choices=["expand", "reorder_only", "preserve_order"],
+        help="Mode when --around-playlist is used (default: expand)",
+    )
+    p_set_design.add_argument(
+        "--max-bridges",
+        type=int,
+        default=1,
+        help="Maximum library bridge tracks inserted per rough transition (default: 1)",
+    )
+    p_set_design.add_argument(
+        "--preserve-playlist-order",
+        action="store_true",
+        help="Keep anchor playlist tracks in their original relative order when expanding",
+    )
+    p_set_design.add_argument("--name", default=None, help="Set name")
+    p_set_design.add_argument(
+        "--preset",
+        default=EnergyCurvePreset.WARMUP_PEAK_COOLDOWN.value,
+        choices=[p.value for p in EnergyCurvePreset],
+        help="Target energy curve preset",
+    )
+    p_set_design.add_argument("--start-track", default=None, help="Optional starting track_id")
+    p_set_design.add_argument("--duration-min", type=float, default=None, help="Optional target duration in minutes")
+    p_set_design.add_argument("--overlap-sec", type=float, default=16.0, help="Default transition overlap in seconds")
+    p_set_design.add_argument("--save-set", default=None, help="Save designed set to .djset.json path")
+    p_set_design.add_argument("--export-m3u8", default=None, help="Export ordered M3U8 playlist")
+    p_set_design.add_argument("--export-sheet-md", default=None, help="Export printable Markdown set sheet")
+    p_set_design.add_argument("--export-sheet-html", default=None, help="Export printable HTML set sheet")
+    p_set_design.add_argument("--to", action="append", default=None, help="Export set to DJ format (FORMAT=PATH or FORMAT)")
+    p_set_design.add_argument("--out-dir", default=None, help="Base output directory when target path is omitted")
+    p_set_design.add_argument("--playlist-name", default=None, help="Custom playlist name when writing to DJ apps")
+    p_set_design.add_argument("--folder", default=None, help="Optional folder path inside target DJ apps")
+    p_set_design.add_argument("--overwrite-playlist", action="store_true", help="Overwrite existing playlist name instead of appending (2)")
+    p_set_design.add_argument("--no-merge", action="store_true", help="Overwrite target library instead of incremental merge")
+    p_set_design.add_argument("--no-mix-cues", action="store_true", help="Do not embed Mix-In / Mix-Out memory cues")
+    p_set_design.add_argument("--key-format", default="camelot", choices=["camelot", "open_key", "musical", "keep"])
+    p_set_design.add_argument("--no-backup", action="store_true")
+    p_set_design.add_argument("--backup-dir", default=None)
+    p_set_design.add_argument("--dry-run", action="store_true")
+    p_set_design.add_argument("--json", action="store_true")
+    p_set_design.set_defaults(func=_cmd_set_design)
+
+    p_set_write = set_sub.add_parser("write", help="Write a saved .djset.json as a new playlist into DJ app libraries")
+    p_set_write.add_argument("set_file", help="Path to .djset.json file")
+    p_set_write.add_argument("--demo", action="store_true", help="Resolve tracks from built-in 12-track demo library")
+    p_set_write.add_argument("--from", dest="source_format", default=None, help="Source format ID")
+    p_set_write.add_argument("--source", default=None, help="Source library path")
+    p_set_write.add_argument("--to", action="append", default=None, help="Target DJ library FORMAT=PATH or FORMAT")
+    p_set_write.add_argument("--out-dir", default=None, help="Base output directory when target path is omitted")
+    p_set_write.add_argument("--all-detected", action="store_true", help="Write to all detected writable local DJ libraries")
+    p_set_write.add_argument("--playlist-name", default=None, help="New playlist name (default: set name)")
+    p_set_write.add_argument("--folder", default=None, help="Optional parent folder path inside DJ apps (e.g. DJCU2 Sets)")
+    p_set_write.add_argument("--overwrite-playlist", action="store_true", help="Reuse exact playlist name instead of ensuring unique name")
+    p_set_write.add_argument("--no-merge", action="store_true", help="Overwrite target library instead of incremental merge")
+    p_set_write.add_argument("--no-mix-cues", action="store_true", help="Do not embed Mix-In / Mix-Out memory cues")
+    p_set_write.add_argument("--key-format", default="camelot", choices=["camelot", "open_key", "musical", "keep"])
+    p_set_write.add_argument("--no-backup", action="store_true")
+    p_set_write.add_argument("--backup-dir", default=None)
+    p_set_write.add_argument("--dry-run", action="store_true")
+    p_set_write.add_argument("--json", action="store_true")
+    p_set_write.set_defaults(func=_cmd_set_write)
+
     return parser
 
 
@@ -493,6 +738,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_gui(args)
     if args.command == "usb" and not getattr(args, "usb_command", None):
         parser.parse_args(["usb", "--help"])
+        return 2
+    if args.command == "set" and not getattr(args, "set_command", None):
+        p_set = getattr(parser, "_set_subparser", None)
+        if p_set is not None:
+            p_set.print_help()
         return 2
     return int(args.func(args))
 

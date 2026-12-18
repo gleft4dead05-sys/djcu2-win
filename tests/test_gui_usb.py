@@ -132,9 +132,10 @@ def _build_real_audio_library(tmp_path: Path) -> Library:
 def test_mainwindow_tabs_and_rekordbox_usb_inference(qapp: QApplication, tmp_path: Path) -> None:
     win = MainWindow(backup_dir=str(tmp_path / "backups"), auto_detect=False)
     try:
-        assert win.mode_tabs.count() == 2
+        assert win.mode_tabs.count() == 4
         assert win.mode_tabs.tabText(0) == "Library Converter"
         assert "Dual USB" in win.mode_tabs.tabText(1)
+        assert win.mode_tabs.tabText(2) == "Set Designer"
         assert isinstance(win.dual_usb_panel, DualUSBPanel)
 
         usb_dir = tmp_path / "usb_stick"
