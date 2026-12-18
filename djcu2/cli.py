@@ -34,6 +34,13 @@ from djcu2.core.set_designer import (
     export_set_sheet_markdown,
     write_set_to_dj_apps,
 )
+from djcu2.core.updater import (
+    UpdateStatus,
+    check_for_updates,
+    download_update_asset,
+    load_update_settings,
+    save_update_settings,
+)
 from djcu2.core.usb import (
     DualUSBOptions,
     DualUSBSyncEngine,
@@ -510,6 +517,86 @@ def _cmd_set_write(args: argparse.Namespace) -> int:
     return _output_report(report, args)
 
 
+def _cmd_update(args: argparse.Namespace) -> int:
+    settings = load_update_settings(args.settings_path)
+    if args.auto_check is not None:
+        settings.auto_check = args.auto_check == "on"
+        saved_path = save_update_settings(settings, args.settings_path)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "auto_check": settings.auto_check,
+                        "settings_path": str(saved_path),
+                        "settings": settings.to_dict(),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            state = "enabled" if settings.auto_check else "disabled"
+            print(f"Automatic update checks {state} ({saved_path}).")
+        return 0
+
+    result = check_for_updates(
+        current_version=__version__,
+        repo=args.repo or settings.repo,
+        manifest_url=args.manifest_url or settings.manifest_url,
+        include_prereleases=bool(args.prerelease or settings.include_prereleases),
+        skipped_version=settings.skipped_version,
+    )
+    if result.status != UpdateStatus.ERROR:
+        settings.last_checked_at = result.checked_at
+        if result.latest_version:
+            settings.last_seen_version = result.latest_version
+        save_update_settings(settings, args.settings_path)
+
+    payload = result.to_dict()
+    downloaded_path: Optional[str] = None
+    sha_verified: Optional[bool] = None
+
+    if args.download is not None:
+        if not result.update_available:
+            if not args.json:
+                print(f"No newer update to download (current v{result.current_version}).")
+        elif result.preferred_asset is None:
+            print("Update found, but no Windows downloadable asset was attached.", file=sys.stderr)
+            return 1
+        else:
+            dest, verified = download_update_asset(
+                result.preferred_asset,
+                args.download,
+                verify_sha256=not args.no_verify,
+            )
+            downloaded_path = str(dest)
+            sha_verified = verified
+            payload["downloaded_path"] = downloaded_path
+            payload["sha256_verified"] = sha_verified
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0 if result.status != UpdateStatus.ERROR else 1
+
+    if result.status == UpdateStatus.UPDATE_AVAILABLE:
+        print(
+            f"Update available: DJCU2-Win v{result.latest_version} "
+            f"(installed: v{result.current_version})"
+        )
+        if result.release_url:
+            print(f"Release page: {result.release_url}")
+        if result.preferred_asset:
+            print(f"Package:      {result.preferred_asset.name}")
+        if downloaded_path:
+            v_str = " (SHA-256 verified)" if sha_verified else ""
+            print(f"Downloaded:   {downloaded_path}{v_str}")
+        return 0
+    if result.status == UpdateStatus.UP_TO_DATE:
+        print(f"DJCU2-Win is up to date (v{result.current_version}).")
+        return 0
+    print(f"Update check failed: {result.error_message}", file=sys.stderr)
+    return 1
+
+
 def _add_common_conversion_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--playlist", action="append", default=None, help="Select playlist path (repeatable)")
     p.add_argument("--no-merge", action="store_true", help="Overwrite target instead of incremental merge")
@@ -726,6 +813,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_set_write.add_argument("--dry-run", action="store_true")
     p_set_write.add_argument("--json", action="store_true")
     p_set_write.set_defaults(func=_cmd_set_write)
+
+    p_update = sub.add_parser(
+        "update",
+        help="Check for DJCU2-Win updates or configure automatic update checks",
+    )
+    p_update.add_argument(
+        "--prerelease",
+        action="store_true",
+        help="Include pre-release versions (alpha / beta / rc)",
+    )
+    p_update.add_argument("--repo", default=None, help="Override GitHub owner/repo slug")
+    p_update.add_argument("--manifest-url", default=None, help="Override custom JSON update manifest URL")
+    p_update.add_argument(
+        "--download",
+        nargs="?",
+        const=".",
+        default=None,
+        help="Download preferred Windows release asset to directory (default: current directory)",
+    )
+    p_update.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip SHA-256 verification when downloading release assets",
+    )
+    p_update.add_argument(
+        "--auto-check",
+        choices=["on", "off"],
+        default=None,
+        help="Enable or disable automatic startup update checks and exit",
+    )
+    p_update.add_argument(
+        "--settings-path",
+        default=None,
+        help="Optional override path for update_settings.json",
+    )
+    p_update.add_argument("--json", action="store_true")
+    p_update.set_defaults(func=_cmd_update)
 
     return parser
 

@@ -20,11 +20,15 @@ All notable changes to **DJCU2-Win** are documented in this file.
   - **Local Crate Digging** (*Similar in My Library*, *Hidden Gems* with low play counts) and **Untracked Folder Scanner** (reading ID3/FLAC/MP4/Ogg tags via `mutagen` while excluding tracks already in your library).
   - **Zero-Key Online Discovery:** Queries Deezer & Apple/iTunes Search APIs with harmonic/BPM matching, 30-second streaming previews inside the `AudioPreviewBar`, and store search links (Beatport, Bandcamp, Traxsource, Juno Download, Discogs).
   - Persistent **Crate Wishlist** (`%LOCALAPPDATA%\DJCU2-Win\wishlist.json`) with JSON save/load and Markdown/CSV exports, plus one-click **Discover Similar** and **Add to Set Designer** handoffs.
+- **Automatic Update Checker & Verified Downloads:**
+  - Core update engine ([updater.py](djcu2/core/updater.py)) with SemVer comparison, GitHub Releases API checks (with `/tags` 404 fallback, custom manifest URL override via `DJCU2_UPDATE_URL`, and optional `DJCU2_GITHUB_TOKEN` auth), and persistent preferences under `%LOCALAPPDATA%\DJCU2-Win\update_settings.json`.
+  - Non-blocking background startup check (`UpdateCheckWorker`), dismissible top `UpdateBannerWidget`, tab-bar `Check Updates` button & version badge, and `UpdateDialog` ([update_dialog.py](djcu2/gui/update_dialog.py)) with release notes, check-frequency & pre-release settings, skip-version support, and SHA-256 verified in-app asset downloads (`UpdateDownloadWorker`).
+  - CLI `djcu2 update` subcommand (`--prerelease`, `--download`, `--auto-check on|off`, `--json`).
 
 ### Changed
 - Updated `AudioPreviewBar` cue layout to flush cleared placeholder labels immediately and prevent cue pill horizontal overlap.
 - Updated `packaging/djcu2.spec` to include `PySide6.QtMultimedia` for audio preview playback in frozen builds.
-- Expanded automated test suite to **145 passing tests** across core adapters, USB sync, loudness, Set Designer, Music Discovery, waveforms, and offscreen PySide6 GUI workflows.
+- Expanded automated test suite to **155 passing tests** across core adapters, USB sync, loudness, Set Designer, Music Discovery, waveforms, auto-updater, and offscreen PySide6 GUI workflows.
 
 ### Screenshots
 

@@ -1,6 +1,6 @@
 # DJCU2-Win (DJ Conversion Utility 2 for Windows)
 
-A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, and **3-Band RGB DJ Waveforms**.
+A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, **3-Band RGB DJ Waveforms**, and **Automatic Update Checking**.
 
 ## Screenshots
 
@@ -19,6 +19,7 @@ A native Windows PySide6 desktop application and CLI for converting DJ libraries
 - **DJ Set Designer** with Camelot harmonic + BPM scoring, 5 energy curve presets, playlist-anchored design (`Load As-Is` / `Design Around`), dual-deck audio/transition preview, and direct **Write New Playlist to DJ Apps** export.
 - **Music Discovery** for local crate digging, untracked audio folder scanning, zero-key Deezer/iTunes online search with 30-second previews, buy links, and persistent Crate Wishlist.
 - **Dual Rekordbox + Engine DJ USB Sync** with shared single-copy audio pool and two-pass EBU R128 volume normalization via bundled FFmpeg.
+- **Automatic Update Checking** with non-blocking startup & manual checks against GitHub Releases (or a custom manifest), dismissible update banner, configurable frequency & pre-release channel, SHA-256 verified in-app downloads, and `djcu2 update` CLI support.
 
 ## Supported Formats
 
@@ -73,6 +74,7 @@ Or use the CLI:
 .\.venv\Scripts\python.exe -m djcu2 demo
 .\.venv\Scripts\python.exe -m djcu2 convert --from rekordbox_xml --source C:\path\rekordbox.xml --to traktor_nml=C:\out\collection.nml --dry-run
 .\.venv\Scripts\python.exe -m djcu2 backups
+.\.venv\Scripts\python.exe -m djcu2 update
 ```
 
 ## Safety & Backups

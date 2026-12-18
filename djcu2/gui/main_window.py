@@ -6,10 +6,10 @@ from datetime import datetime
 import ctypes
 from pathlib import Path
 import sys
-from typing import Optional
+from typing import Any, Callable, Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QIcon
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,10 +41,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from djcu2 import __version__
 from djcu2.adapters import detect_all_sources, get_adapter
 from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
 from djcu2.core.backup import BackupManager
 from djcu2.core.demo import create_demo_library
+from djcu2.core.updater import (
+    UpdateCheckResult,
+    UpdateSettings,
+    UpdateStatus,
+    is_safe_http_url,
+    load_update_settings,
+    save_update_settings,
+    should_auto_check,
+)
 from djcu2.core.waveform import extract_waveform_from_track_extra, get_cached_waveform
 from djcu2.core.model import (
     ConversionOptions,
@@ -61,6 +71,7 @@ from djcu2.core.model import (
 from djcu2.gui.discovery_panel import MusicDiscoveryPanel
 from djcu2.gui.set_designer_panel import SetDesignerPanel
 from djcu2.gui.theme import COLORS, apply_dark_title_bar, apply_theme, get_stylesheet
+from djcu2.gui.update_dialog import UpdateBannerWidget, UpdateDialog
 from djcu2.gui.usb_panel import DualUSBPanel
 from djcu2.gui.widgets import (
     BackupManagerDialog,
@@ -71,7 +82,7 @@ from djcu2.gui.widgets import (
     TargetCardWidget,
     make_badge,
 )
-from djcu2.gui.worker import ConvertWorker, ScanWorker, WaveformWorker
+from djcu2.gui.worker import ConvertWorker, ScanWorker, UpdateCheckWorker, WaveformWorker
 
 
 class _PlaceholderAdapter(BaseAdapter):
@@ -119,15 +130,28 @@ class MainWindow(QMainWindow):
 
     scan_finished = Signal(object)
     conversion_finished = Signal(object)
+    update_check_finished = Signal(object)
 
     def __init__(
         self,
         backup_dir: Optional[str] = None,
         auto_detect: bool = True,
+        auto_check_updates: Optional[bool] = None,
+        update_settings_path: Optional[str] = None,
+        update_http_get_json: Optional[Callable[[str, float], Any]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._backup_dir = backup_dir
+        self._update_settings_path = update_settings_path
+        self._update_http_get_json = update_http_get_json
+        self._update_settings: UpdateSettings = load_update_settings(update_settings_path)
+        self._update_worker: Optional[UpdateCheckWorker] = None
+        self._retired_update_workers: list[UpdateCheckWorker] = []
+        self._last_update_result: Optional[UpdateCheckResult] = None
+        self._update_dialog: Optional[UpdateDialog] = None
+        self._auto_update_timer: Optional[QTimer] = None
+
         self._library: Optional[Library] = None
         self._filtered_tracks: list[Track] = []
         self._playlist_track_counts: dict[str, int] = {}
@@ -165,11 +189,32 @@ class MainWindow(QMainWindow):
             self.refresh_detected_sources()
         self._update_summary()
 
+        effective_auto_check = (
+            auto_detect if auto_check_updates is None else bool(auto_check_updates)
+        )
+        if effective_auto_check and should_auto_check(self._update_settings):
+            self._auto_update_timer = QTimer(self)
+            self._auto_update_timer.setSingleShot(True)
+            self._auto_update_timer.timeout.connect(lambda: self.check_for_updates(manual=False))
+            self._auto_update_timer.start(1500)
+
     def showEvent(self, event: object) -> None:
         super().showEvent(event)  # type: ignore[arg-type]
         apply_dark_title_bar(self)
 
     def closeEvent(self, event: object) -> None:
+        if self._auto_update_timer is not None:
+            self._auto_update_timer.stop()
+        if self._update_worker is not None and self._update_worker.isRunning():
+            self._update_worker.requestInterruption()
+            self._update_worker.wait(3000)
+        for worker in list(self._retired_update_workers):
+            if worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(3000)
+        self._retired_update_workers.clear()
+        if self._update_dialog is not None:
+            self._update_dialog.close()
         for worker in (self._scan_worker, self._convert_worker):
             if worker is not None and worker.isRunning():
                 worker.wait(5000)
@@ -264,6 +309,14 @@ class MainWindow(QMainWindow):
         outer_layout.setContentsMargins(8, 8, 8, 8)
         outer_layout.setSpacing(6)
 
+        self.update_banner = UpdateBannerWidget(self)
+        self.update_banner.view_details_requested.connect(
+            lambda: self.open_update_dialog(auto_trigger_check=False)
+        )
+        self.update_banner.open_release_requested.connect(self._open_release_url)
+        self.update_banner.skip_version_requested.connect(self._on_skip_update_version)
+        outer_layout.addWidget(self.update_banner)
+
         self.mode_tabs = QTabWidget()
         self.mode_tabs.setDocumentMode(False)
         self.mode_tabs.setStyleSheet(
@@ -350,6 +403,25 @@ class MainWindow(QMainWindow):
         self.mode_tabs.addTab(self.dual_usb_panel, "Dual USB (Rekordbox + Engine)")
         self.mode_tabs.addTab(self.set_designer_panel, "Set Designer")
         self.mode_tabs.addTab(self.discovery_panel, "Music Discovery")
+
+        corner_widget = QWidget()
+        corner_layout = QHBoxLayout(corner_widget)
+        corner_layout.setContentsMargins(0, 0, 2, 2)
+        corner_layout.setSpacing(6)
+        self.version_badge = make_badge(f"v{__version__}")
+        corner_layout.addWidget(self.version_badge)
+        self.check_updates_btn = QPushButton("Check Updates")
+        self.check_updates_btn.setProperty("variant", "secondary")
+        self.check_updates_btn.setStyleSheet("padding: 3px 10px;")
+        self.check_updates_btn.setToolTip(
+            "Check for DJCU2-Win updates and configure automatic update checking"
+        )
+        self.check_updates_btn.clicked.connect(
+            lambda: self.open_update_dialog(auto_trigger_check=True)
+        )
+        corner_layout.addWidget(self.check_updates_btn)
+        self.mode_tabs.setCornerWidget(corner_widget, Qt.Corner.TopRightCorner)
+
         outer_layout.addWidget(self.mode_tabs, 1)
 
     def _build_top_source_bar(self) -> QFrame:
@@ -1531,6 +1603,168 @@ class MainWindow(QMainWindow):
         self.dry_run_btn.setEnabled(True)
         self.log_status(f"Conversion error: {error_msg}")
         QMessageBox.critical(self, "Conversion Failed", error_msg)
+
+    # ------------------------------------------------------------------
+    # Automatic & Manual Software Update Checking
+    # ------------------------------------------------------------------
+    def _retire_update_worker(self, worker: Optional[UpdateCheckWorker]) -> None:
+        if worker is None:
+            return
+        if worker.isRunning():
+            worker.requestInterruption()
+            self._retired_update_workers.append(worker)
+            worker.finished.connect(lambda w=worker: self._cleanup_retired_update_worker(w))
+
+    def _cleanup_retired_update_worker(self, worker: UpdateCheckWorker) -> None:
+        try:
+            self._retired_update_workers.remove(worker)
+        except ValueError:
+            pass
+
+    def check_for_updates(self, manual: bool = False) -> Optional[UpdateCheckWorker]:
+        """Run an asynchronous check for a newer DJCU2-Win release."""
+        if self._update_worker is not None and self._update_worker.isRunning():
+            if manual and not self._update_worker.is_manual:
+                self._retire_update_worker(self._update_worker)
+                self._update_worker = None
+            else:
+                return self._update_worker
+
+        self._update_settings = load_update_settings(self._update_settings_path)
+        if manual and self._update_dialog is not None:
+            self._update_dialog.set_checking()
+        if manual:
+            self.log_status("Checking for DJCU2-Win updates...")
+
+        worker = UpdateCheckWorker(
+            current_version=__version__,
+            repo=self._update_settings.repo,
+            manifest_url=self._update_settings.manifest_url,
+            include_prereleases=self._update_settings.include_prereleases,
+            skipped_version=self._update_settings.skipped_version,
+            is_manual=manual,
+            http_get_json=self._update_http_get_json,
+            parent=self,
+        )
+        worker.finished_result.connect(
+            lambda res, w=worker, is_man=manual: self._on_update_check_finished(w, res, is_man)
+        )
+        worker.failed.connect(
+            lambda err, w=worker, is_man=manual: self._on_update_check_failed(w, err, is_man)
+        )
+        self._update_worker = worker
+        worker.start()
+        return worker
+
+    def _on_update_check_finished(
+        self,
+        worker: UpdateCheckWorker,
+        result: UpdateCheckResult,
+        manual: bool,
+    ) -> None:
+        if worker is not self._update_worker:
+            return
+        self._last_update_result = result
+
+        if result.status != UpdateStatus.ERROR:
+            self._update_settings.last_checked_at = result.checked_at
+            if result.latest_version:
+                self._update_settings.last_seen_version = result.latest_version
+            save_update_settings(self._update_settings, self._update_settings_path)
+
+        if result.update_available:
+            self.check_updates_btn.setText(f"Update v{result.latest_version}")
+            self.check_updates_btn.setProperty("variant", "primary")
+            self.check_updates_btn.style().unpolish(self.check_updates_btn)
+            self.check_updates_btn.style().polish(self.check_updates_btn)
+            if manual or not result.is_skipped:
+                self.update_banner.show_update(result)
+            else:
+                self.update_banner.setVisible(False)
+            self.log_status(
+                f"Update available: DJCU2-Win v{result.latest_version} "
+                f"(current v{result.current_version})"
+            )
+        elif result.status == UpdateStatus.UP_TO_DATE:
+            self.check_updates_btn.setText("Check Updates")
+            self.check_updates_btn.setProperty("variant", "secondary")
+            self.check_updates_btn.style().unpolish(self.check_updates_btn)
+            self.check_updates_btn.style().polish(self.check_updates_btn)
+            self.update_banner.setVisible(False)
+            if manual:
+                self.log_status(f"DJCU2-Win is up to date (v{result.current_version}).")
+        else:
+            self.update_banner.setVisible(False)
+            self.log_status(f"Update check failed: {result.error_message}")
+
+        if self._update_dialog is not None and (manual or self._update_dialog.isVisible()):
+            self._update_dialog.set_result(result, self._update_settings)
+
+        self.update_check_finished.emit(result)
+
+    def _on_update_check_failed(
+        self,
+        worker: UpdateCheckWorker,
+        error_msg: str,
+        manual: bool,
+    ) -> None:
+        res = UpdateCheckResult(
+            status=UpdateStatus.ERROR,
+            current_version=__version__,
+            error_message=error_msg,
+        )
+        self._on_update_check_finished(worker, res, manual)
+
+    def open_update_dialog(self, auto_trigger_check: bool = False) -> UpdateDialog:
+        """Open the Software Updates & Auto-Check Preferences dialog."""
+        if self._update_dialog is None:
+            dlg = UpdateDialog(
+                self._update_settings,
+                settings_path=self._update_settings_path,
+                parent=self,
+            )
+            dlg.settings_changed.connect(self._on_update_settings_changed)
+            dlg.check_requested.connect(lambda: self.check_for_updates(manual=True))
+            self._update_dialog = dlg
+
+        if self._last_update_result is not None:
+            self._update_dialog.set_result(self._last_update_result, self._update_settings)
+        self._update_dialog.show()
+        self._update_dialog.raise_()
+        self._update_dialog.activateWindow()
+
+        if auto_trigger_check or self._last_update_result is None:
+            self.check_for_updates(manual=True)
+        return self._update_dialog
+
+    def _on_update_settings_changed(self, settings: UpdateSettings) -> None:
+        self._update_settings = settings
+        if (
+            self._last_update_result is not None
+            and self._last_update_result.update_available
+            and self._last_update_result.latest_version
+        ):
+            self._last_update_result.is_skipped = bool(
+                settings.skipped_version
+                and settings.skipped_version.lstrip("vV").lower()
+                == self._last_update_result.latest_version.lstrip("vV").lower()
+            )
+            if self._last_update_result.is_skipped:
+                self.update_banner.setVisible(False)
+
+    def _on_skip_update_version(self, version: str) -> None:
+        self._update_settings.skipped_version = version
+        save_update_settings(self._update_settings, self._update_settings_path)
+        if self._last_update_result is not None:
+            self._last_update_result.is_skipped = True
+        self.update_banner.setVisible(False)
+        if self._update_dialog is not None and self._update_dialog.isVisible() and self._last_update_result is not None:
+            self._update_dialog.set_result(self._last_update_result, self._update_settings)
+        self.log_status(f"Skipped update reminder for DJCU2-Win v{version}.")
+
+    def _open_release_url(self, url: str) -> None:
+        if is_safe_http_url(url):
+            QDesktopServices.openUrl(QUrl(url))
 
 
 def launch_gui(

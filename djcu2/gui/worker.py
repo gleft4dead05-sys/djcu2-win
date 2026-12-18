@@ -11,6 +11,13 @@ from djcu2.core.discovery import discover_online_tracks, scan_untracked_local_fo
 from djcu2.core.engine import ConversionEngine
 from djcu2.core.model import ConversionOptions, FormatId, Library, Track
 from djcu2.core.set_designer import DJSet, write_set_to_dj_apps
+from djcu2.core.updater import (
+    DEFAULT_TIMEOUT_SECONDS,
+    UpdateAsset,
+    UpdateCheckResult,
+    check_for_updates,
+    download_update_asset,
+)
 from djcu2.core.waveform import DEFAULT_WAVEFORM_COLUMNS, get_or_compute_waveform
 
 
@@ -246,3 +253,94 @@ class WaveformWorker(QThread):
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.failed.emit(self.track_key, str(exc))
+
+
+class UpdateCheckWorker(QThread):
+    """Background worker checking GitHub Releases or a custom manifest for updates."""
+
+    finished_result = Signal(object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        current_version: str,
+        repo: Optional[str] = None,
+        manifest_url: Optional[str] = None,
+        include_prereleases: bool = False,
+        skipped_version: Optional[str] = None,
+        is_manual: bool = False,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        http_get_json: Optional[Callable[[str, float], Any]] = None,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.current_version = current_version
+        self.repo = repo
+        self.manifest_url = manifest_url
+        self.include_prereleases = include_prereleases
+        self.skipped_version = skipped_version
+        self.is_manual = is_manual
+        self.timeout = timeout
+        self.http_get_json = http_get_json
+
+    def run(self) -> None:
+        try:
+            if self.isInterruptionRequested():
+                return
+            result: UpdateCheckResult = check_for_updates(
+                current_version=self.current_version,
+                repo=self.repo,
+                manifest_url=self.manifest_url,
+                include_prereleases=self.include_prereleases,
+                skipped_version=self.skipped_version,
+                timeout=self.timeout,
+                http_get_json=self.http_get_json,
+            )
+            if not self.isInterruptionRequested():
+                self.finished_result.emit(result)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
+
+
+class UpdateDownloadWorker(QThread):
+    """Background worker downloading and verifying a release update asset."""
+
+    progress_updated = Signal(int, int)
+    finished_download = Signal(str, object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        asset: UpdateAsset,
+        dest_dir: str,
+        *,
+        verify_sha256: bool = True,
+        timeout: float = 30.0,
+        url_opener: Optional[Callable[..., Any]] = None,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.asset = asset
+        self.dest_dir = dest_dir
+        self.verify_sha256 = verify_sha256
+        self.timeout = timeout
+        self.url_opener = url_opener
+
+    def run(self) -> None:
+        try:
+            path, verified = download_update_asset(
+                self.asset,
+                self.dest_dir,
+                verify_sha256=self.verify_sha256,
+                progress_cb=lambda done, total: self.progress_updated.emit(done, total),
+                cancel_check=self.isInterruptionRequested,
+                timeout=self.timeout,
+                url_opener=self.url_opener,
+            )
+            if not self.isInterruptionRequested():
+                self.finished_download.emit(str(path), verified)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
