@@ -1,10 +1,10 @@
-; Inno Setup 6 script for DJCU2-Win v2.2.0 (Windows x64)
+; Inno Setup 6 script for DJCU2-Win v2.2.1 (Windows x64)
 
 #define MyAppName "DJCU2-Win"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.2.1"
 #define MyAppPublisher "DJCU2-Win Contributors"
 #define MyAppExeName "DJCU2-Win.exe"
-#define MyBundleDir "..\dist\DJCU2-Win-v2.2.0-win-x64"
+#define MyBundleDir "..\dist\DJCU2-Win-v2.2.1-win-x64"
 
 [Setup]
 AppId={{8D6B4F9E-4F2C-4A9E-9A7D-2C1B3E8F6A01}

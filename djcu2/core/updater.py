@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Callable, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 from djcu2 import __version__
 
@@ -21,7 +23,10 @@ DEFAULT_GITHUB_REPO = "gleft4dead05-sys/djcu2-win"
 DEFAULT_CHECK_INTERVAL_HOURS = 24.0
 DEFAULT_TIMEOUT_SECONDS = 8.0
 GITHUB_API_BASE = "https://api.github.com"
+GITHUB_WEB_BASE = "https://github.com"
 ALLOWED_URL_SCHEMES = ("https", "http")
+_ATOM_NS = {"a": "http://www.w3.org/2005/Atom"}
+_ASSET_HREF_RE = re.compile(r'href="(/[^"]+/releases/download/[^"]+)"')
 
 _VERSION_RE = re.compile(
     r"^[vV]?(?P<major>\d+)(?:\.(?P<minor>\d+))?(?:\.(?P<patch>\d+))?"
@@ -353,6 +358,32 @@ def _default_http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -
     return json.loads(raw)
 
 
+def _default_http_get_text(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> str:
+    if not is_safe_http_url(url):
+        raise ValueError(f"Unsupported or unsafe URL scheme: {url!r}")
+    headers = {
+        "User-Agent": f"DJCU2-Win/{__version__} (+{GITHUB_WEB_BASE}/{DEFAULT_GITHUB_REPO})",
+        "Accept": "application/atom+xml, text/html, */*",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _html_to_plain_text(raw_html: str) -> str:
+    if not raw_html:
+        return ""
+    text = raw_html
+    text = re.sub(r"<\s*br\s*/?\s*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</\s*(?:p|div|li|h[1-6]|tr|pre|blockquote)\s*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<\s*li(?:\s[^>]*)?>", "- ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    lines = [line.rstrip() for line in text.splitlines()]
+    out = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", out)
+
+
 def _parse_github_assets(raw_assets: Any) -> list[UpdateAsset]:
     if not isinstance(raw_assets, list):
         return []
@@ -584,6 +615,109 @@ def _check_github_tags_fallback(
     )
 
 
+def _fetch_github_web_assets(
+    repo: str,
+    tag_name: str,
+    timeout: float,
+    text_fetcher: Callable[[str, float], str],
+) -> list[UpdateAsset]:
+    """Fetch release asset download links from GitHub's un-rate-limited expanded_assets fragment."""
+    encoded_tag = urllib.parse.quote(tag_name, safe="")
+    assets_url = f"{GITHUB_WEB_BASE}/{repo}/releases/expanded_assets/{encoded_tag}"
+    try:
+        frag_html = text_fetcher(assets_url, timeout)
+    except Exception:
+        return []
+
+    raw_rows: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for rel_path in _ASSET_HREF_RE.findall(frag_html or ""):
+        full_url = f"{GITHUB_WEB_BASE}{html.unescape(rel_path)}"
+        if full_url in seen_urls or not is_safe_http_url(full_url):
+            continue
+        seen_urls.add(full_url)
+        parsed_path = urllib.parse.urlparse(full_url).path
+        asset_name = urllib.parse.unquote(parsed_path.rsplit("/", 1)[-1]).strip()
+        if asset_name:
+            raw_rows.append({"name": asset_name, "download_url": full_url})
+    return _parse_github_assets(raw_rows)
+
+
+def _check_github_releases_feed(
+    *,
+    repo: str,
+    current_version: str,
+    include_prereleases: bool,
+    skipped_version: Optional[str],
+    timeout: float,
+    text_fetcher: Callable[[str, float], str],
+) -> UpdateCheckResult:
+    """Check GitHub Releases via public Atom feed + expanded_assets (no API rate limit)."""
+    feed_url = f"{GITHUB_WEB_BASE}/{repo}/releases.atom"
+    atom_xml = text_fetcher(feed_url, timeout)
+    root = ET.fromstring(atom_xml)
+
+    best_parsed: Optional[tuple[int, int, int, int, tuple[tuple[int, Any], ...]]] = None
+    best_entry: Optional[tuple[str, str, str, str, str, bool]] = None
+
+    for entry in root.findall("a:entry", _ATOM_NS):
+        release_url = ""
+        for link_el in entry.findall("a:link", _ATOM_NS):
+            href = (link_el.attrib.get("href") or "").strip()
+            rel = (link_el.attrib.get("rel") or "alternate").strip().lower()
+            if href and (rel == "alternate" or not release_url):
+                release_url = href
+
+        tag_raw = ""
+        if "/releases/tag/" in release_url:
+            tag_raw = release_url.rsplit("/releases/tag/", 1)[-1].split("?", 1)[0].split("#", 1)[0]
+        if not tag_raw:
+            entry_id = (entry.findtext("a:id", "", _ATOM_NS) or "").strip()
+            if entry_id:
+                tag_raw = entry_id.rsplit("/", 1)[-1]
+        tag_name = urllib.parse.unquote(tag_raw).strip()
+        if not tag_name:
+            continue
+
+        try:
+            parsed = parse_version(tag_name)
+        except ValueError:
+            continue
+
+        is_pre = is_prerelease_version(tag_name)
+        if is_pre and not include_prereleases:
+            continue
+
+        title = (entry.findtext("a:title", "", _ATOM_NS) or "").strip() or tag_name
+        published_at = (entry.findtext("a:updated", "", _ATOM_NS) or "").strip()
+        content_raw = entry.findtext("a:content", "", _ATOM_NS) or ""
+        notes = _html_to_plain_text(content_raw)
+        if not release_url:
+            release_url = f"{GITHUB_WEB_BASE}/{repo}/releases/tag/{urllib.parse.quote(tag_name)}"
+
+        if best_parsed is None or parsed > best_parsed:
+            best_parsed = parsed
+            best_entry = (tag_name, title, notes, release_url, published_at, is_pre)
+
+    if best_entry is None:
+        raise ValueError("No valid release entries in GitHub Atom feed.")
+
+    tag_name, release_name, release_notes, release_url, published_at, is_pre = best_entry
+    assets = _fetch_github_web_assets(repo, tag_name, timeout, text_fetcher)
+    return _build_check_result(
+        current_version=current_version,
+        latest_version_raw=tag_name,
+        release_name=release_name,
+        release_notes=release_notes,
+        release_url=release_url,
+        published_at=published_at,
+        is_prerelease=is_pre,
+        assets=assets,
+        skipped_version=skipped_version,
+        source="github_releases_feed",
+    )
+
+
 def check_for_updates(
     *,
     current_version: str = __version__,
@@ -593,9 +727,11 @@ def check_for_updates(
     skipped_version: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     http_get_json: Optional[Callable[[str, float], Any]] = None,
+    http_get_text: Optional[Callable[[str, float], str]] = None,
 ) -> UpdateCheckResult:
     """Check GitHub Releases (or a custom JSON manifest) for a newer DJCU2-Win version."""
     fetcher = http_get_json or _default_http_get_json
+    text_fetcher = http_get_text or _default_http_get_text
     eff_manifest = (manifest_url or os.environ.get("DJCU2_UPDATE_URL") or "").strip() or None
     eff_repo = (repo or os.environ.get("DJCU2_UPDATE_REPO") or DEFAULT_GITHUB_REPO).strip()
 
@@ -609,6 +745,21 @@ def check_for_updates(
                 timeout=timeout,
                 fetcher=fetcher,
             )
+
+        # Prefer un-rate-limited GitHub Atom feed + expanded_assets for default public checks
+        if http_get_json is None and _resolve_github_token() is None:
+            try:
+                return _check_github_releases_feed(
+                    repo=eff_repo,
+                    current_version=current_version,
+                    include_prereleases=include_prereleases,
+                    skipped_version=skipped_version,
+                    timeout=timeout,
+                    text_fetcher=text_fetcher,
+                )
+            except Exception:
+                # Fall back to GitHub REST API (/releases -> /tags) if feed is empty/unavailable
+                pass
 
         selected_release: Optional[dict[str, Any]] = None
         try:
@@ -636,7 +787,17 @@ def check_for_updates(
                         best_parsed = parsed
                         selected_release = rel
         except urllib.error.HTTPError as exc:
-            if getattr(exc, "code", None) == 404:
+            code = getattr(exc, "code", None)
+            if code in (403, 429) and (http_get_text is not None or http_get_json is None):
+                return _check_github_releases_feed(
+                    repo=eff_repo,
+                    current_version=current_version,
+                    include_prereleases=include_prereleases,
+                    skipped_version=skipped_version,
+                    timeout=timeout,
+                    text_fetcher=text_fetcher,
+                )
+            if code == 404:
                 return _check_github_tags_fallback(
                     repo=eff_repo,
                     current_version=current_version,

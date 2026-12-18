@@ -2,6 +2,18 @@
 
 All notable changes to **DJCU2-Win** are documented in this file.
 
+## [2.2.1] - 2026-12-18
+
+### Fixed
+- **GitHub API 403 Rate-Limit Bypass in Auto-Updater ([updater.py](djcu2/core/updater.py)):**
+  - Switched unauthenticated public update checks to GitHub's un-rate-limited `releases.atom` feed + `/releases/expanded_assets/<tag>` resolver (`source = "github_releases_feed"`), avoiding the 60 req/hr unauthenticated `api.github.com` HTTP 403 quota on shared/VPN IPs while preserving release notes, pre-release filtering, and `.zip`/`.sha256` asset downloads.
+  - Added automatic fallback to the Atom feed if REST API checks return HTTP `403` or `429`.
+
+### Changed
+- Expanded automated test suite to **177 passing tests** (adding Atom feed & HTTP 403 fallback tests in [test_updater.py](tests/test_updater.py)).
+
+---
+
 ## [2.2.0] - 2026-12-18
 
 ### Added

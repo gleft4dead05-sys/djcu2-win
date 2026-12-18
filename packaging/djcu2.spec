@@ -135,5 +135,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="DJCU2-Win-v2.2.0-win-x64",
+    name="DJCU2-Win-v2.2.1-win-x64",
 )

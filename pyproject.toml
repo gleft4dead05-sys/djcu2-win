@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "djcu2-win"
-version = "2.2.0"
+version = "2.2.1"
 description = "DJ Conversion Utility 2 for Windows - Multi-format DJ library converter"
 readme = "README.md"
 requires-python = ">=3.11"

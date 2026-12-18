@@ -338,3 +338,90 @@ def test_cli_update_check_and_auto_check_toggle(
     assert out_check["status"] == "update_available"
     assert out_check["latest_version"] == "2.9.0"
     assert load_update_settings(cfg_path).last_seen_version == "2.9.0"
+
+
+_SAMPLE_ATOM_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from djcu2-win</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/12345/v2.3.0-rc.1</id>
+    <updated>2026-12-22T12:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/gleft4dead05-sys/djcu2-win/releases/tag/v2.3.0-rc.1"/>
+    <title>DJCU2-Win v2.3.0-rc.1</title>
+    <content type="html">&lt;p&gt;Preview build notes.&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/12345/v2.2.0</id>
+    <updated>2026-12-18T18:09:59Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/gleft4dead05-sys/djcu2-win/releases/tag/v2.2.0"/>
+    <title>DJCU2-Win v2.2.0</title>
+    <content type="html">&lt;h2&gt;Added&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;Mashup &amp;amp; Transition Finder&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>
+"""
+
+_SAMPLE_EXPANDED_ASSETS = """
+<ul>
+  <li><a href="/gleft4dead05-sys/djcu2-win/releases/download/v2.2.0/DJCU2-Win-v2.2.0-win-x64.zip">zip</a></li>
+  <li><a href="/gleft4dead05-sys/djcu2-win/releases/download/v2.2.0/DJCU2-Win-v2.2.0-win-x64.zip.sha256">sha</a></li>
+</ul>
+"""
+
+
+def test_check_for_updates_github_atom_feed_and_expanded_assets() -> None:
+    def fake_get_text(url: str, timeout: float) -> str:
+        if url.endswith("/releases.atom"):
+            return _SAMPLE_ATOM_FEED
+        if "/releases/expanded_assets/" in url:
+            return _SAMPLE_EXPANDED_ASSETS
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    # Stable check ignores v2.3.0-rc.1 and picks v2.2.0 + parses assets & notes
+    res = check_for_updates(
+        current_version="2.0.0",
+        include_prereleases=False,
+        http_get_text=fake_get_text,
+    )
+    assert res.status == UpdateStatus.UPDATE_AVAILABLE
+    assert res.latest_version == "2.2.0"
+    assert res.source == "github_releases_feed"
+    assert "Mashup & Transition Finder" in res.release_notes
+    assert res.preferred_asset is not None
+    assert res.preferred_asset.name == "DJCU2-Win-v2.2.0-win-x64.zip"
+    assert res.preferred_asset.sha256_url == (
+        "https://github.com/gleft4dead05-sys/djcu2-win/releases/download/v2.2.0/"
+        "DJCU2-Win-v2.2.0-win-x64.zip.sha256"
+    )
+
+    # Pre-release check picks v2.3.0-rc.1
+    res_pre = check_for_updates(
+        current_version="2.2.0",
+        include_prereleases=True,
+        http_get_text=fake_get_text,
+    )
+    assert res_pre.status == UpdateStatus.UPDATE_AVAILABLE
+    assert res_pre.latest_version == "2.3.0-rc.1"
+    assert res_pre.is_prerelease is True
+
+
+def test_check_for_updates_403_rate_limit_falls_back_to_atom_feed() -> None:
+    def fake_rate_limited_json(url: str, timeout: float):
+        raise urllib.error.HTTPError(url, 403, "API rate limit exceeded", hdrs=None, fp=None)
+
+    def fake_get_text(url: str, timeout: float) -> str:
+        if url.endswith("/releases.atom"):
+            return _SAMPLE_ATOM_FEED
+        if "/releases/expanded_assets/" in url:
+            return _SAMPLE_EXPANDED_ASSETS
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    res = check_for_updates(
+        current_version="2.0.0",
+        http_get_json=fake_rate_limited_json,
+        http_get_text=fake_get_text,
+    )
+    assert res.status == UpdateStatus.UPDATE_AVAILABLE
+    assert res.latest_version == "2.2.0"
+    assert res.source == "github_releases_feed"
+    assert res.preferred_asset is not None
+    assert res.preferred_asset.name == "DJCU2-Win-v2.2.0-win-x64.zip"
