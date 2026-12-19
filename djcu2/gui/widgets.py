@@ -728,7 +728,8 @@ class PathRemapDialog(QDialog):
         layout.setSpacing(10)
 
         info = QLabel(
-            "Map source audio path prefixes (e.g. macOS /Users/dj/Music) to target Windows paths (e.g. D:\\DJMusic)."
+            "Map source audio path prefixes (e.g. macOS /Users/dj/Music) to target Windows or Linux paths "
+            "(e.g. D:\\DJMusic or /home/dj/Music)."
         )
         info.setWordWrap(True)
         info.setObjectName("MutedLabel")

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "djcu2-win"
-version = "2.2.1"
-description = "DJ Conversion Utility 2 for Windows - Multi-format DJ library converter"
+version = "2.3.0"
+description = "DJ Conversion Utility 2 (Windows & Linux) - Multi-format DJ library converter"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -29,7 +29,7 @@ djcu2 = "djcu2.cli:main"
 include = ["djcu2*"]
 
 [tool.setuptools.package-data]
-djcu2 = ["assets/*.ico"]
+djcu2 = ["assets/*.ico", "assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

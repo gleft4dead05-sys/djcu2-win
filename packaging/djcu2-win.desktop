@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=DJCU2-Win
+GenericName=DJ Library Converter
+Comment=Multi-format DJ Library Converter, Dual USB Sync, Set Designer & Mashup Finder
+Exec=DJCU2-Win %f
+Icon=djcu2-win
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=DJ;Rekordbox;Engine DJ;Traktor;Serato;VirtualDJ;USB;Mashup;
+StartupWMClass=DJCU2-Win

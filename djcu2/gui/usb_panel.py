@@ -488,7 +488,7 @@ class DualUSBPanel(QWidget):
         hdr_row.addStretch()
 
         self.rescan_btn = QPushButton("Re-Scan USBs")
-        self.rescan_btn.setToolTip("Scan connected Windows removable/USB drives (read-only)")
+        self.rescan_btn.setToolTip("Scan connected removable/USB drives (read-only)")
         self.rescan_btn.clicked.connect(self.refresh_usb_drives)
         hdr_row.addWidget(self.rescan_btn)
 
@@ -510,7 +510,7 @@ class DualUSBPanel(QWidget):
 
         sel_row.addWidget(QLabel("Target Root:"))
         self.usb_path_edit = QLineEdit()
-        self.usb_path_edit.setPlaceholderText("Select a USB drive or browse to a USB root folder...")
+        self.usb_path_edit.setPlaceholderText("e.g. E:\\ (Windows) or /media/user/DJUSB (Linux)")
         self.usb_path_edit.textChanged.connect(self._on_path_text_changed)
         sel_row.addWidget(self.usb_path_edit, 3)
 
@@ -956,6 +956,15 @@ class DualUSBPanel(QWidget):
             _set_badge_state(self.fs_badge, fs_upper, "success", "FAT32 is universally supported by Pioneer CDJ & Engine DJ.")
         elif fs_upper == "EXFAT":
             _set_badge_state(self.fs_badge, "exFAT", "accent", "exFAT is supported by modern Pioneer CDJ-3000/XDJ and Engine DJ.")
+        elif fs_upper in ("HFS+", "HFSPLUS"):
+            _set_badge_state(self.fs_badge, "HFS+", "accent", "HFS+ is supported by Pioneer CDJ/XDJ standalone players.")
+        elif fs_upper in ("EXT4", "EXT3", "EXT2", "BTRFS", "XFS"):
+            _set_badge_state(
+                self.fs_badge,
+                f"⚠ {fs_upper} (NOT CDJ-COMPATIBLE)",
+                "danger",
+                "Pioneer CDJs and Engine DJ hardware require FAT32 or exFAT (Linux filesystems are not supported on standalone players).",
+            )
         else:
             _set_badge_state(self.fs_badge, info.filesystem or "Unknown", "neutral")
 

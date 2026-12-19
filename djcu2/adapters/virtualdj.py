@@ -11,7 +11,13 @@ import re
 from typing import Any, Optional
 import xml.etree.ElementTree as ET
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    is_linux_platform,
+    iter_wine_user_dirs,
+)
 from djcu2.core.loudness import gain_db_to_linear, linear_to_gain_db
 from djcu2.core.model import (
     BeatGrid,
@@ -149,19 +155,35 @@ class VirtualDJAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        candidates = [
-            Path.home() / "Documents" / "VirtualDJ",
-            Path(os.path.expandvars(r"%USERPROFILE%\Documents\VirtualDJ")),
-            Path(os.path.expandvars(r"%USERPROFILE%\OneDrive\Documents\VirtualDJ")),
-        ]
-        found: list[str] = []
-        seen: set[str] = set()
+        """Auto-detect existing VirtualDJ directories on Windows and Linux (read-only)."""
+        home = Path.home()
+        candidates: list[Path] = [home / "Documents" / "VirtualDJ"]
+
+        userprofile = os.environ.get("USERPROFILE")
+        if userprofile:
+            candidates.append(Path(userprofile) / "Documents" / "VirtualDJ")
+            candidates.append(Path(userprofile) / "OneDrive" / "Documents" / "VirtualDJ")
+        onedrive = os.environ.get("OneDrive")
+        if onedrive:
+            candidates.append(Path(onedrive) / "Documents" / "VirtualDJ")
+
+        if is_linux_platform():
+            xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+            if xdg_data:
+                candidates.append(Path(xdg_data) / "VirtualDJ")
+            candidates.append(home / ".local" / "share" / "VirtualDJ")
+            for wine_user in iter_wine_user_dirs(home):
+                candidates.append(wine_user / "Documents" / "VirtualDJ")
+                candidates.append(wine_user / "My Documents" / "VirtualDJ")
+
+        existing: list[Path] = []
         for p in candidates:
-            norm = str(p).lower()
-            if norm not in seen and (p / "database.xml").is_file():
-                seen.add(norm)
-                found.append(str(p))
-        return found
+            try:
+                if (p / "database.xml").is_file():
+                    existing.append(p)
+            except OSError:
+                continue
+        return dedup_paths(existing)
 
     def default_export_path(self, base_dir: Optional[str] = None) -> str:
         if base_dir:

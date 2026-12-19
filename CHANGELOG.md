@@ -2,6 +2,26 @@
 
 All notable changes to **DJCU2-Win** are documented in this file.
 
+## [2.3.0] - 2026-12-18
+
+### Added
+- **Native Windows & Linux Cross-Platform Support:**
+  - New platform layer ([platform_paths.py](djcu2/core/platform_paths.py)) resolving XDG directories (`$XDG_DATA_HOME/djcu2-win`, `$XDG_CONFIG_HOME/djcu2-win`) on Linux and `%LOCALAPPDATA%\DJCU2-Win` on Windows, with `/proc/mounts` octal-escape parsing and deduplicated `iter_mounted_volumes()`.
+  - Native Linux removable USB drive detection and inspection ([usb.py](djcu2/core/usb.py)) via `/proc/mounts`, `/sys/block`, USB bus symlinks, and `/dev/disk/by-label/`, normalizing `vfat`/`exfat`/`ntfs3`/`hfsplus`/`ext4` and warning on non-CDJ-compatible filesystems (`NTFS`, `EXT4`, `BTRFS`, `XFS`).
+  - Platform-aware release asset selection (`select_preferred_asset` in [updater.py](djcu2/core/updater.py)) choosing Linux `.tar.gz`/`.AppImage`/`.zip` on Linux and Windows `.zip`/`Setup.exe` on Windows.
+  - All 9 DJ format adapters updated with cross-platform mounted USB discovery (`iter_mounted_volumes()`), Linux XDG + Wine/Proton desktop library auto-detection, and POSIX `/home/dj/Music/...` audio path round-trip accuracy.
+  - 256×256 PNG application icon (`djcu2/assets/djcu2.png`), Linux sans-serif font fallbacks, pure-LF launcher (`djcu2.sh`), standalone Linux PyInstaller spec (`packaging/djcu2_linux.spec`) + `scripts/build_linux.sh` (`.tar.gz` + `.sha256`), Freedesktop `.desktop` entry + user-local installer (`packaging/install_linux_desktop.sh`), `.gitattributes` enforcing LF endings, and dual-OS GitHub Actions CI ([.github/workflows/build.yml](.github/workflows/build.yml)) building & testing both `ubuntu-latest` and `windows-latest`.
+
+### Fixed
+- Fixed `DualUSBSyncEngine._sync_audio_pool()` to decode POSIX `file://localhost/home/...` URIs cleanly without Windows backslash corruption, and forwarded explicit `platform` in `inspect_usb_target()`.
+- Guarded `subprocess.CREATE_NO_WINDOW` and Windows-only `find_ffmpeg()` checks on Linux, and preserved leading `/` in `canonicalize_path()` for POSIX paths.
+- Guarded Win32 USB mocks in `tests/test_usb_sync.py` so the full pytest suite passes on both Linux and Windows CI.
+
+### Changed
+- Expanded automated test suite to **219 passing tests** across Windows & Linux platform, adapter, USB, GUI, packaging, waveform, Set Designer, Music Discovery, Mashup & Transition Finder, and auto-updater suites.
+
+---
+
 ## [2.2.1] - 2026-12-18
 
 ### Fixed

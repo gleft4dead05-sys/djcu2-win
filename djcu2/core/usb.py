@@ -11,11 +11,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 from typing import Any, Callable, Optional
 
 from djcu2.adapters import get_adapter
+from djcu2.adapters.base import file_uri_to_path
 from djcu2.core.backup import BackupManager
 from djcu2.core.loudness import (
     LoudnessMeasurement,
@@ -33,10 +35,13 @@ from djcu2.core.model import (
     Track,
     canonicalize_path,
 )
-from djcu2.core.translate import (
-    file_uri_to_windows_path,
-    prepare_library_for_conversion,
+from djcu2.core.platform_paths import (
+    is_linux_pseudo_filesystem,
+    is_linux_system_mount,
+    is_windows,
+    parse_proc_mounts,
 )
+from djcu2.core.translate import prepare_library_for_conversion
 
 ProgressCallback = Callable[[int, int, str], None]
 
@@ -72,6 +77,34 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 _INVALID_FAT32_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
+_CDJ_COMPATIBLE_FILESYSTEMS = frozenset({"FAT32", "FAT", "EXFAT", "HFS+"})
+
+_LINUX_FSTYPE_MAP: dict[str, str] = {
+    "vfat": "FAT32",
+    "msdos": "FAT32",
+    "fat32": "FAT32",
+    "fat": "FAT",
+    "fat16": "FAT",
+    "fat12": "FAT",
+    "exfat": "exFAT",
+    "fuse.exfat": "exFAT",
+    "ntfs": "NTFS",
+    "ntfs3": "NTFS",
+    "ntfs-3g": "NTFS",
+    "fuseblk": "NTFS",
+    "hfsplus": "HFS+",
+    "hfs": "HFS+",
+}
+
+_LINUX_NETWORK_FSTYPES = frozenset({"cifs", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs"})
+_UDEV_HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+
+
+def is_cdj_compatible_filesystem(filesystem: str) -> bool:
+    """Return True if ``filesystem`` is supported by Pioneer CDJ/XDJ standalone players."""
+    fs_upper = (filesystem or "").strip().upper()
+    return fs_upper in _CDJ_COMPATIBLE_FILESYSTEMS
+
 
 class DualUSBSyncMode(str, Enum):
     """Supported workflows for building or updating a dual Rekordbox + Engine DJ USB."""
@@ -96,6 +129,11 @@ class USBDriveInfo:
     rekordbox_pdb_path: Optional[str] = None
     engine_db_path: Optional[str] = None
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def is_cdj_compatible(self) -> bool:
+        """Return True if the drive filesystem is supported on Pioneer CDJ/XDJ players."""
+        return is_cdj_compatible_filesystem(self.filesystem)
 
 
 @dataclass
@@ -266,17 +304,210 @@ def _win32_get_volume_info(root_path: str) -> tuple[str, str]:
 
 def _normalize_target_root(path: str) -> Path:
     raw = str(path).strip()
-    if len(raw) == 2 and raw[1] == ":":
+    if len(raw) == 2 and raw[1] == ":" and raw[0].isalpha():
         raw = raw + "\\"
     return Path(raw)
 
 
+def _normalize_posix_like_path(path: str) -> str:
+    raw = str(path).strip().replace("\\", "/")
+    if not raw:
+        return ""
+    norm = posixpath.normpath(raw)
+    if norm != "/" and norm.endswith("/"):
+        norm = norm.rstrip("/")
+    return norm
+
+
+def _read_proc_mounts(proc_mounts_path: Optional[Path] = None) -> list[tuple[str, str, str]]:
+    mounts_file = proc_mounts_path if proc_mounts_path is not None else Path("/proc/mounts")
+    try:
+        if mounts_file.is_file():
+            return parse_proc_mounts(mounts_file.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        pass
+    return []
+
+
+def _find_linux_mount_for_path(
+    path: str,
+    mounts: list[tuple[str, str, str]],
+) -> Optional[tuple[str, str, str]]:
+    """Return the nearest (longest-prefix) ``(device, mountpoint, fstype)`` entry for ``path``."""
+    target_norm = _normalize_posix_like_path(path)
+    if not target_norm:
+        return None
+    target_cmp = target_norm.lower() if (len(target_norm) >= 2 and target_norm[1] == ":") else target_norm
+
+    best_entry: Optional[tuple[str, str, str]] = None
+    best_len = -1
+    for entry in mounts:
+        _dev, mp, _fs = entry
+        mp_norm = _normalize_posix_like_path(mp)
+        if not mp_norm:
+            continue
+        mp_cmp = mp_norm.lower() if (len(mp_norm) >= 2 and mp_norm[1] == ":") else mp_norm
+        if mp_cmp == "/":
+            matched = target_cmp.startswith("/")
+        else:
+            matched = target_cmp == mp_cmp or target_cmp.startswith(mp_cmp + "/")
+        if matched and len(mp_norm) > best_len:
+            best_len = len(mp_norm)
+            best_entry = entry
+    return best_entry
+
+
+def _normalize_volume_root(
+    path: str,
+    *,
+    platform: Optional[str] = None,
+    proc_mounts_path: Optional[Path] = None,
+) -> str:
+    """Resolve the volume root for ``path`` on Windows (``E:\\``) or Linux/POSIX mountpoint."""
+    raw = str(path).strip()
+    if is_windows(platform):
+        if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+            return raw[:2] + "\\"
+        target = Path(raw)
+        resolved = target.resolve() if target.exists() else Path(os.path.abspath(str(target)))
+        drive, _ = os.path.splitdrive(str(resolved))
+        if drive:
+            return drive + "\\"
+        return str(resolved.anchor or resolved)
+
+    mounts = _read_proc_mounts(proc_mounts_path)
+    matched = _find_linux_mount_for_path(raw, mounts)
+    if matched is not None:
+        return _normalize_posix_like_path(matched[1])
+    return _normalize_posix_like_path(raw)
+
+
 def _volume_root_for_path(target: Path) -> str:
-    resolved = target.resolve() if target.exists() else Path(os.path.abspath(str(target)))
-    drive, _ = os.path.splitdrive(str(resolved))
-    if drive:
-        return drive + "\\"
-    return str(resolved.anchor or resolved)
+    return _normalize_volume_root(str(target))
+
+
+# ---------------------------------------------------------------------------
+# Linux sysfs / /proc/mounts / /dev/disk/by-label USB inspection helpers
+# ---------------------------------------------------------------------------
+
+
+def _linux_base_block_device(device: str) -> Optional[str]:
+    """Resolve a Linux block device path (e.g. ``/dev/sdb1``, ``/dev/nvme0n1p1``) to its base name."""
+    raw = (device or "").strip()
+    if not raw.startswith("/dev/"):
+        return None
+    dev_path = Path(raw)
+    try:
+        if dev_path.is_symlink():
+            raw = str(dev_path.resolve())
+    except OSError:
+        pass
+    name = raw.rsplit("/", 1)[-1]
+    if not name:
+        return None
+    # NVMe (nvme0n1p1 -> nvme0n1), MMC/SD (mmcblk0p1 -> mmcblk0), loop/md (loop0p1 -> loop0)
+    m_p = re.match(r"^((?:nvme\d+n\d+|mmcblk\d+|loop\d+|md\d+))p\d+$", name)
+    if m_p:
+        return m_p.group(1)
+    # SCSI/SATA/USB/VirtIO/Xen partitions (sdb1 -> sdb, sda12 -> sda)
+    m_sd = re.match(r"^([a-zA-Z]+)\d+$", name)
+    if m_sd:
+        return m_sd.group(1)
+    return name
+
+
+def _linux_is_usb_bus_device(base_dev: str, sys_block: Path) -> bool:
+    """Return True if sysfs symlink paths for ``base_dev`` indicate a USB bus parent."""
+    for probe in (sys_block / base_dev, sys_block / base_dev / "device"):
+        try:
+            if probe.is_symlink():
+                link_target = os.readlink(str(probe)).replace("\\", "/").lower()
+                if "/usb" in link_target:
+                    return True
+            if probe.exists():
+                real_target = os.path.realpath(str(probe)).replace("\\", "/").lower()
+                if "/usb" in real_target:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _linux_is_removable(
+    device: str,
+    mountpoint: str,
+    *,
+    sys_block_dir: Optional[Path] = None,
+) -> bool:
+    """Determine whether a Linux mount represents a removable/USB drive."""
+    sys_block = sys_block_dir if sys_block_dir is not None else Path("/sys/block")
+    base_dev = _linux_base_block_device(device)
+    if base_dev:
+        rem_file = sys_block / base_dev / "removable"
+        try:
+            if rem_file.is_file() and rem_file.read_text(encoding="utf-8", errors="replace").strip() == "1":
+                return True
+        except OSError:
+            pass
+        if _linux_is_usb_bus_device(base_dev, sys_block):
+            return True
+
+    norm_mp = _normalize_posix_like_path(mountpoint)
+    if norm_mp.startswith("/media/") or norm_mp.startswith("/run/media/"):
+        return True
+    return False
+
+
+def _normalize_linux_fstype(fstype: str) -> str:
+    """Normalize a Linux ``/proc/mounts`` filesystem type into a clean display label."""
+    ft = (fstype or "").strip().lower()
+    if not ft:
+        return ""
+    if ft in _LINUX_FSTYPE_MAP:
+        return _LINUX_FSTYPE_MAP[ft]
+    return ft.upper()
+
+
+def _decode_udev_label(raw_name: str) -> str:
+    return _UDEV_HEX_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw_name)
+
+
+def _linux_get_volume_label(
+    device: str,
+    mountpoint: str,
+    *,
+    by_label_dir: Optional[Path] = None,
+) -> str:
+    """Read volume label from ``/dev/disk/by-label/`` symlink match, falling back to mount basename."""
+    label_dir = by_label_dir if by_label_dir is not None else Path("/dev/disk/by-label")
+    dev_norm = _normalize_posix_like_path(device)
+    dev_name = dev_norm.rsplit("/", 1)[-1] if dev_norm else ""
+
+    if dev_name and label_dir.is_dir():
+        try:
+            entries = sorted(label_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            target_str = ""
+            try:
+                if entry.is_symlink():
+                    target_str = os.readlink(str(entry))
+                elif by_label_dir is not None and entry.is_file():
+                    target_str = entry.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0]
+            except (OSError, IndexError):
+                continue
+            if not target_str:
+                continue
+            target_norm = _normalize_posix_like_path(target_str)
+            target_name = target_norm.rsplit("/", 1)[-1]
+            if target_norm == dev_norm or (dev_norm.startswith("/dev/") and target_name == dev_name):
+                return _decode_udev_label(entry.name)
+
+    mp_norm = _normalize_posix_like_path(mountpoint)
+    if mp_norm and mp_norm != "/":
+        return mp_norm.rsplit("/", 1)[-1]
+    return ""
 
 
 def _safe_disk_usage(target: Path) -> tuple[int, int]:
@@ -294,13 +525,55 @@ def _safe_disk_usage(target: Path) -> tuple[int, int]:
         return (0, 0)
 
 
-def inspect_usb_target(path: str) -> USBDriveInfo:
+def inspect_usb_target(
+    path: str,
+    *,
+    platform: Optional[str] = None,
+    proc_mounts_path: Optional[Path] = None,
+    sys_block_dir: Optional[Path] = None,
+    by_label_dir: Optional[Path] = None,
+) -> USBDriveInfo:
     """Inspect a USB drive root or directory for filesystem compatibility and DJ databases."""
     target = _normalize_target_root(path)
-    vol_root = _volume_root_for_path(target)
-    drive_code = _win32_get_drive_type(vol_root)
-    drive_type = _DRIVE_TYPE_NAMES.get(drive_code, "unknown")
-    label, filesystem = _win32_get_volume_info(vol_root)
+
+    if is_windows(platform):
+        vol_root = (
+            _volume_root_for_path(target)
+            if platform is None
+            else _normalize_volume_root(str(target), platform=platform)
+        )
+        drive_code = _win32_get_drive_type(vol_root)
+        drive_type = _DRIVE_TYPE_NAMES.get(drive_code, "unknown")
+        label, filesystem = _win32_get_volume_info(vol_root)
+        root_display = str(target)
+    else:
+        raw_str = str(path).strip()
+        mounts = _read_proc_mounts(proc_mounts_path)
+        matched = _find_linux_mount_for_path(raw_str, mounts)
+        if matched is not None:
+            device, mountpoint, raw_fs = matched
+            vol_root = _normalize_posix_like_path(mountpoint)
+            filesystem = _normalize_linux_fstype(raw_fs)
+            if _linux_is_removable(device, mountpoint, sys_block_dir=sys_block_dir):
+                drive_type = "removable"
+            elif raw_fs.strip().lower() in _LINUX_NETWORK_FSTYPES:
+                drive_type = "network"
+            else:
+                drive_type = "fixed"
+            label = _linux_get_volume_label(device, mountpoint, by_label_dir=by_label_dir)
+        else:
+            vol_root = _normalize_volume_root(
+                raw_str, platform=platform or "linux", proc_mounts_path=proc_mounts_path
+            )
+            filesystem = ""
+            drive_type = (
+                "removable"
+                if _linux_is_removable("", vol_root, sys_block_dir=sys_block_dir)
+                else "unknown"
+            )
+            label = _linux_get_volume_label("", vol_root, by_label_dir=by_label_dir)
+        root_display = _normalize_posix_like_path(raw_str) if raw_str.startswith("/") else str(target)
+
     total_bytes, free_bytes = _safe_disk_usage(target)
 
     rb_pdb = target / "PIONEER" / "rekordbox" / "export.pdb"
@@ -313,14 +586,15 @@ def inspect_usb_target(path: str) -> USBDriveInfo:
     engine_db_path = str(eng_db) if eng_db.is_file() else None
 
     warnings: list[str] = []
-    if filesystem.upper() == "NTFS":
+    fs_upper = filesystem.strip().upper()
+    if fs_upper and not is_cdj_compatible_filesystem(filesystem):
         warnings.append(
-            f"Drive '{vol_root}' uses NTFS filesystem: Pioneer CDJ/XDJ standalone players "
-            "require FAT32, exFAT, or HFS+ (NTFS is not supported on Pioneer hardware)."
+            f"Drive '{vol_root}' uses {filesystem} filesystem: Pioneer CDJ/XDJ standalone players "
+            f"require FAT32, exFAT, or HFS+ ({filesystem} is not supported on Pioneer hardware)."
         )
 
     return USBDriveInfo(
-        root_path=str(target),
+        root_path=root_display,
         label=label,
         filesystem=filesystem,
         drive_type=drive_type,
@@ -334,15 +608,46 @@ def inspect_usb_target(path: str) -> USBDriveInfo:
     )
 
 
-def detect_usb_drives() -> list[USBDriveInfo]:
-    """Detect mounted removable USB drives on Windows via Win32 ctypes."""
-    drives: list[USBDriveInfo] = []
-    for root in _win32_get_logical_drives():
-        if _win32_get_drive_type(root) != DRIVE_REMOVABLE:
+def detect_usb_drives(
+    *,
+    platform: Optional[str] = None,
+    proc_mounts_path: Optional[Path] = None,
+    sys_block_dir: Optional[Path] = None,
+    by_label_dir: Optional[Path] = None,
+) -> list[USBDriveInfo]:
+    """Detect mounted removable USB drives on Windows (Win32) or Linux (/proc/mounts + sysfs)."""
+    if is_windows(platform):
+        drives: list[USBDriveInfo] = []
+        for root in _win32_get_logical_drives():
+            if _win32_get_drive_type(root) != DRIVE_REMOVABLE:
+                continue
+            if not os.path.exists(root):
+                continue
+            drives.append(inspect_usb_target(root, platform=platform))
+        return drives
+
+    drives = []
+    seen_mounts: set[str] = set()
+    for device, mountpoint, fstype in _read_proc_mounts(proc_mounts_path):
+        if is_linux_pseudo_filesystem(fstype) or is_linux_system_mount(mountpoint):
             continue
-        if not os.path.exists(root):
+        if not _linux_is_removable(device, mountpoint, sys_block_dir=sys_block_dir):
             continue
-        drives.append(inspect_usb_target(root))
+        mp_key = _normalize_posix_like_path(mountpoint)
+        if not mp_key or mp_key in seen_mounts:
+            continue
+        if proc_mounts_path is None and not os.path.exists(mountpoint):
+            continue
+        seen_mounts.add(mp_key)
+        drives.append(
+            inspect_usb_target(
+                mountpoint,
+                platform=platform or "linux",
+                proc_mounts_path=proc_mounts_path,
+                sys_block_dir=sys_block_dir,
+                by_label_dir=by_label_dir,
+            )
+        )
     return drives
 
 
@@ -501,7 +806,7 @@ class DualUSBSyncEngine:
 
             raw_path = track.file_path or ""
             local_path_str = (
-                file_uri_to_windows_path(raw_path)
+                file_uri_to_path(raw_path)
                 if raw_path.lower().startswith("file://")
                 else raw_path
             )

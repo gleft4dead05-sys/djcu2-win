@@ -155,6 +155,7 @@ def test_drive_detection_and_ntfs_warning(
     fixed_root = str(tmp_path / "FIXED")
     missing_card_root = str(tmp_path / "EMPTY_READER")
 
+    monkeypatch.setattr("djcu2.core.usb.is_windows", lambda *a, **kw: True)
     monkeypatch.setattr(
         "djcu2.core.usb._win32_get_logical_drives",
         lambda: [fixed_root, fat_root, ntfs_root, missing_card_root],
@@ -525,6 +526,7 @@ def test_cli_usb_drives_inspect_and_sync(
     usb_root = tmp_path / "cli_usb"
     usb_root.mkdir()
 
+    monkeypatch.setattr("djcu2.core.usb.is_windows", lambda *a, **kw: True)
     monkeypatch.setattr("djcu2.core.usb._win32_get_logical_drives", lambda: [str(usb_root)])
     monkeypatch.setattr("djcu2.core.usb._win32_get_drive_type", lambda _: DRIVE_REMOVABLE)
     monkeypatch.setattr("djcu2.core.usb._win32_get_volume_info", lambda _: ("CLI_USB", "exFAT"))

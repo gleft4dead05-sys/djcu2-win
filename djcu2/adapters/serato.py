@@ -16,7 +16,13 @@ from mutagen.flac import FLAC
 from mutagen.id3 import GEOB, ID3, ID3NoHeaderError
 from mutagen.mp4 import AtomDataType, MP4, MP4FreeForm
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    is_linux_platform,
+    iter_wine_user_dirs,
+)
 from djcu2.core.loudness import read_replaygain_from_audio
 from djcu2.core.model import (
     BeatGrid,
@@ -749,18 +755,30 @@ class SeratoAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        candidates = [
-            Path.home() / "Music" / "_Serato_",
-            Path(os.path.expandvars(r"%USERPROFILE%\Music\_Serato_")),
-        ]
-        found: list[str] = []
-        seen: set[str] = set()
+        """Auto-detect existing Serato _Serato_ directories on Windows, Linux, and mounted volumes."""
+        from djcu2.core import platform_paths
+
+        home = Path.home()
+        candidates: list[Path] = [home / "Music" / "_Serato_"]
+        userprofile = os.environ.get("USERPROFILE")
+        if userprofile:
+            candidates.append(Path(userprofile) / "Music" / "_Serato_")
+
+        for vol in platform_paths.iter_mounted_volumes():
+            candidates.append(vol / "_Serato_")
+
+        if is_linux_platform():
+            for wine_user in iter_wine_user_dirs(home):
+                candidates.append(wine_user / "Music" / "_Serato_")
+
+        existing: list[Path] = []
         for p in candidates:
-            norm = str(p).lower()
-            if norm not in seen and p.is_dir():
-                seen.add(norm)
-                found.append(str(p))
-        return found
+            try:
+                if p.is_dir():
+                    existing.append(p)
+            except OSError:
+                continue
+        return dedup_paths(existing)
 
     def default_export_path(self, base_dir: Optional[str] = None) -> str:
         if base_dir:

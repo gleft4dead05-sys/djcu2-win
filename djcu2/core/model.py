@@ -136,19 +136,19 @@ class BeatGrid:
 
 
 def canonicalize_path(path: str) -> str:
-    """Normalize a local, UNC, or file:// path into a comparable lowercase key."""
+    """Normalize a local (Windows or POSIX), UNC, or file:// path into a comparable lowercase key."""
     if not path:
         return ""
     raw = path.strip()
     if raw.lower().startswith("file://"):
-        # Handle file://localhost/C:/... and file:///C:/...
+        # Handle file://localhost/C:/..., file:///C:/..., file://localhost/home/..., file:///home/...
         rest = raw[7:]
         if rest.lower().startswith("localhost/"):
-            rest = rest[len("localhost/") :]
-        elif rest.startswith("/") and len(rest) > 2 and rest[2] == ":":
+            rest = rest[len("localhost") :]  # keep leading "/" for POSIX paths
+        if rest.startswith("/") and len(rest) > 2 and rest[2] == ":" and rest[1].isalpha():
             rest = rest[1:]
         raw = unquote(rest)
-    is_unc = raw.startswith("\\\\") or raw.startswith("//")
+    is_unc = raw.startswith("\\\\") or (raw.startswith("//") and not raw.startswith("///"))
     norm = raw.replace("\\", "/")
     norm = re.sub(r"/+", "/", norm)
     if is_unc and not norm.startswith("//"):

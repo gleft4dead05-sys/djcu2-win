@@ -8,10 +8,19 @@ from datetime import datetime, timezone
 import math
 import os
 from pathlib import Path
+import posixpath
 import struct
 from typing import Any, Optional
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    file_uri_to_path,
+    is_posix_abs_path,
+    is_unc_path,
+    is_windows_drive_path,
+)
 from djcu2.adapters.rekordbox_xml import (
     RekordboxXMLAdapter,
     _merge_playlist_trees,
@@ -32,7 +41,6 @@ from djcu2.core.model import (
     Track,
 )
 from djcu2.core.translate import (
-    file_uri_to_windows_path,
     nearest_rekordbox_color,
     normalize_key,
     prepare_library_for_conversion,
@@ -551,7 +559,10 @@ def _pack_track_row(
         rating = 0
         play_count = 0
 
-    filename = Path(pdb_file_path.replace("/", os.sep)).name or Path(track.file_path).name
+    filename = (
+        posixpath.basename((pdb_file_path or "").replace("\\", "/"))
+        or posixpath.basename((track.file_path or "").replace("\\", "/"))
+    )
     mix_name = str(track.extra.get("mix") or "")
     today = today_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     date_added = str(track.date_added or "") or today
@@ -2484,21 +2495,49 @@ def _resolve_usb_paths(path_str: str) -> tuple[Path, Path, Path, Path, Path]:
     return (usb_root, pioneer_dir, pdb_path, xml_path, anlz_root)
 
 
+_HOST_POSIX_PREFIXES: tuple[str, ...] = (
+    "/home/",
+    "/users/",
+    "/root/",
+    "/tmp/",
+    "/var/",
+    "/opt/",
+    "/srv/",
+    "/media/",
+    "/run/media/",
+    "/mnt/",
+    "/volumes/",
+)
+
+
 def _to_pdb_file_path(file_path: str, usb_root: Path) -> str:
     """Convert track.file_path to a USB-relative /Contents/... path when inside usb_root."""
     if not file_path:
         return ""
-    raw = (
-        file_uri_to_windows_path(file_path)
-        if file_path.lower().startswith("file://")
-        else file_path
-    )
+    raw = file_uri_to_path(file_path) if file_path.lower().startswith("file://") else file_path
     norm_slash = raw.replace("\\", "/")
-    if norm_slash.startswith("/") and not norm_slash.startswith("//"):
+    root_str = str(usb_root)
+    root_is_posix = is_posix_abs_path(root_str)
+    file_is_posix = is_posix_abs_path(raw)
+
+    if file_is_posix and root_is_posix:
+        posix_file = posixpath.normpath(raw)
+        posix_root = posixpath.normpath(root_str)
+        if posix_file == posix_root:
+            return "/"
+        prefix = posix_root.rstrip("/") + "/"
+        if posix_file.startswith(prefix):
+            return "/" + posix_file[len(prefix) :].lstrip("/")
+        return posix_file
+
+    if file_is_posix and not root_is_posix:
+        return posixpath.normpath(raw)
+
+    if root_is_posix and not file_is_posix:
         return norm_slash
 
     abs_file = os.path.abspath(raw)
-    abs_root = os.path.abspath(str(usb_root))
+    abs_root = os.path.abspath(root_str)
     try:
         common = os.path.commonpath([os.path.normcase(abs_file), os.path.normcase(abs_root)])
     except ValueError:
@@ -2511,16 +2550,46 @@ def _to_pdb_file_path(file_path: str, usb_root: Path) -> str:
 
 
 def _from_pdb_file_path(stored_path: str, usb_root: Path) -> str:
-    """Resolve a stored export.pdb file_path against usb_root."""
+    """Resolve a stored export.pdb file_path against usb_root (Windows or POSIX)."""
     if not stored_path:
         return ""
     norm = stored_path.replace("\\", "/")
+    root_str = str(usb_root)
+    root_is_posix = is_posix_abs_path(root_str)
+
     if norm.startswith("/") and not norm.startswith("//"):
+        low = norm.lower()
         parts = [seg for seg in norm.lstrip("/").split("/") if seg]
-        return os.path.normpath(str(usb_root.joinpath(*parts)))
-    if norm.startswith("//") or (len(norm) >= 2 and norm[1] == ":"):
+        if root_is_posix:
+            joined = (
+                posixpath.normpath(posixpath.join(root_str, *parts))
+                if parts
+                else posixpath.normpath(root_str)
+            )
+        else:
+            joined = os.path.normpath(str(usb_root.joinpath(*parts))) if parts else os.path.normpath(root_str)
+
+        if low.startswith(("/contents/", "/pioneer/")):
+            return joined
+        try:
+            if os.path.exists(joined):
+                return joined
+        except OSError:
+            pass
+        if low.startswith(_HOST_POSIX_PREFIXES):
+            return posixpath.normpath(norm)
+        return joined
+
+    if is_unc_path(norm) or is_windows_drive_path(norm):
+        if norm.startswith("//"):
+            return "\\\\" + norm.lstrip("/").replace("/", "\\")
+        if is_windows_drive_path(norm):
+            return norm.replace("/", "\\")
         return os.path.normpath(norm)
-    return os.path.normpath(os.path.join(str(usb_root), norm))
+
+    if root_is_posix:
+        return posixpath.normpath(posixpath.join(root_str, norm))
+    return os.path.normpath(os.path.join(root_str, norm))
 
 
 def _anlz_rel_path_for(pdb_file_path: str, slot_index: int = 0) -> tuple[str, str, str]:
@@ -2556,18 +2625,19 @@ class RekordboxUSBAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Scan mounted drive letters D:..Z: for existing Rekordbox USB roots (read-only)."""
-        found: list[str] = []
-        for drive in "DEFGHIJKLMNOPQRSTUVWXYZ":
-            drive_root = Path(f"{drive}:\\")
-            pdb_cand = drive_root / "PIONEER" / "rekordbox" / "export.pdb"
-            xml_cand = drive_root / "PIONEER" / "rekordbox" / "rekordbox.xml"
+        """Scan mounted volumes (Windows drives & Linux USB mounts) for Rekordbox USB roots (read-only)."""
+        from djcu2.core import platform_paths
+
+        found: list[Path] = []
+        for vol_root in platform_paths.iter_mounted_volumes():
+            pdb_cand = vol_root / "PIONEER" / "rekordbox" / "export.pdb"
+            xml_cand = vol_root / "PIONEER" / "rekordbox" / "rekordbox.xml"
             try:
                 if pdb_cand.is_file() or xml_cand.is_file():
-                    found.append(str(drive_root))
+                    found.append(vol_root)
             except OSError:
                 continue
-        return found
+        return dedup_paths(found)
 
     def read(self, source_path: str) -> Library:
         """Strictly read-only load of Rekordbox USB (export.pdb + USBANLZ, or XML fallback)."""

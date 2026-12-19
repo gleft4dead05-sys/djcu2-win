@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 from pathlib import Path
+import posixpath
 import sqlite3
 import struct
 import time
@@ -12,7 +13,17 @@ from typing import Any, Optional
 import uuid
 import zlib
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    file_uri_to_path,
+    is_linux_platform,
+    is_posix_abs_path,
+    is_unc_path,
+    is_windows_drive_path,
+    iter_wine_user_dirs,
+)
 from djcu2.core.model import (
     BeatGrid,
     BeatMarker,
@@ -29,7 +40,6 @@ from djcu2.core.model import (
 )
 from djcu2.core.translate import (
     engine_ordinal_to_key,
-    file_uri_to_windows_path,
     is_engine_stem_track,
     key_to_engine_ordinal,
     prepare_library_for_conversion,
@@ -689,27 +699,67 @@ def _to_engine_relpath(file_path: str, lib_root: Path) -> str:
     """Convert a track file_path to an Engine DJ relative path under lib_root when possible."""
     if not file_path:
         return ""
-    local = file_uri_to_windows_path(file_path) if file_path.lower().startswith("file://") else file_path
+    local = file_uri_to_path(file_path) if file_path.lower().startswith("file://") else file_path
+    root_str = str(lib_root)
+    local_is_posix = is_posix_abs_path(local)
+    root_is_posix = is_posix_abs_path(root_str)
+
+    if local_is_posix and root_is_posix:
+        return posixpath.relpath(posixpath.normpath(local), start=posixpath.normpath(root_str))
+    if local_is_posix and not root_is_posix:
+        return posixpath.normpath(local)
+    if root_is_posix and not local_is_posix:
+        return local.replace("\\", "/")
+
     try:
-        rel = os.path.relpath(os.path.normpath(local), start=os.path.normpath(str(lib_root)))
+        rel = os.path.relpath(os.path.normpath(local), start=os.path.normpath(root_str))
         return rel.replace("\\", "/")
     except ValueError:
         return local.replace("\\", "/")
 
 
 def _from_engine_relpath(stored_path: str, lib_root: Path) -> str:
-    """Resolve an Engine DJ relative path against lib_root or Database2/."""
+    """Resolve an Engine DJ relative path against lib_root or Database2/ (Windows or POSIX)."""
     if not stored_path:
         return ""
     if stored_path.lower().startswith("file://"):
-        return file_uri_to_windows_path(stored_path)
+        return file_uri_to_path(stored_path)
+    if is_posix_abs_path(stored_path):
+        return posixpath.normpath(stored_path)
+    if is_unc_path(stored_path) or is_windows_drive_path(stored_path):
+        if stored_path.startswith("//"):
+            return "\\\\" + stored_path.lstrip("/").replace("/", "\\")
+        if is_windows_drive_path(stored_path):
+            return stored_path.replace("/", "\\")
+        return os.path.normpath(stored_path)
+
+    root_str = str(lib_root)
+    if is_posix_abs_path(root_str):
+        rel_posix = stored_path.replace("\\", "/")
+        candidate_lib = posixpath.normpath(posixpath.join(root_str, rel_posix))
+        try:
+            if os.path.exists(candidate_lib):
+                return candidate_lib
+        except OSError:
+            pass
+        candidate_db = posixpath.normpath(posixpath.join(root_str, "Database2", rel_posix))
+        try:
+            if os.path.exists(candidate_db):
+                return candidate_db
+        except OSError:
+            pass
+        slash_norm = rel_posix
+        while slash_norm.startswith("./"):
+            slash_norm = slash_norm[2:]
+        if slash_norm.lower().startswith("../../contents/"):
+            return candidate_db
+        return candidate_lib
+
     norm = stored_path.replace("/", os.sep)
-    if os.path.isabs(norm) or (len(norm) >= 2 and norm[1] == ":"):
-        return os.path.normpath(norm)
-    candidate_lib = os.path.normpath(os.path.join(str(lib_root), norm))
+    candidate_lib = os.path.normpath(os.path.join(root_str, norm))
     if os.path.exists(candidate_lib):
         return candidate_lib
-    candidate_db = os.path.normpath(os.path.join(str(lib_root), "Database2", norm))
+    candidate_db = os.path.normpath(os.path.join(root_str, "Database2", norm))
     if os.path.exists(candidate_db):
         return candidate_db
     slash_norm = stored_path.replace("\\", "/")
@@ -801,19 +851,25 @@ class EngineDJAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Detect existing Engine Library directories on Windows (read-only)."""
-        found: list[str] = []
-        candidates: list[Path] = [Path.home() / "Music" / "Engine Library"]
-        for drive in "DEFGHIJKLMNOPQRSTUVWXYZ":
-            drive_path = Path(f"{drive}:\\Engine Library")
-            if drive_path.exists():
-                candidates.append(drive_path)
+        """Detect existing Engine Library directories on Windows, Linux, and mounted USB volumes (read-only)."""
+        from djcu2.core import platform_paths
+
+        home = Path.home()
+        candidates: list[Path] = [home / "Music" / "Engine Library"]
+        for vol in platform_paths.iter_mounted_volumes():
+            candidates.append(vol / "Engine Library")
+        if is_linux_platform():
+            for wine_user in iter_wine_user_dirs(home):
+                candidates.append(wine_user / "Music" / "Engine Library")
+
+        found: list[Path] = []
         for cand in candidates:
-            if (cand / "Database2" / "m.db").is_file():
-                resolved = str(cand)
-                if resolved not in found:
-                    found.append(resolved)
-        return found
+            try:
+                if (cand / "Database2" / "m.db").is_file():
+                    found.append(cand)
+            except OSError:
+                continue
+        return dedup_paths(found)
 
     def read(self, source_path: str) -> Library:
         """Read Engine DJ m.db strictly read-only into canonical Library."""
@@ -1391,7 +1447,10 @@ class EngineDJAdapter(BaseAdapter):
 
         bpm_val = float(track.bpm) if track.bpm else (track.beatgrid.primary_bpm or 0.0)
         length_sec = int(round((track.duration_ms or 180000.0) / 1000.0))
-        filename = Path(track.file_path).name if track.file_path else Path(rel_path).name
+        filename = (
+            posixpath.basename((track.file_path or "").replace("\\", "/"))
+            or posixpath.basename((rel_path or "").replace("\\", "/"))
+        )
         file_ext = Path(filename).suffix.lstrip(".").lower() or "mp3"
         rating_100 = int(track.rating) * 20 if options.include_ratings_plays else 0
         is_played = 1 if (options.include_ratings_plays and track.play_count > 0) else 0

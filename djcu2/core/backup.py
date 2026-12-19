@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 from typing import Optional
 
 from djcu2.core.model import FormatId
+from djcu2.core.platform_paths import app_data_dir
 
 
 @dataclass
@@ -29,11 +29,8 @@ class BackupEntry:
 
 
 def default_backup_root() -> Path:
-    """Return the default Windows backup root under %LOCALAPPDATA%\\DJCU2-Win\\backups."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "DJCU2-Win" / "backups"
-    return Path.home() / "AppData" / "Local" / "DJCU2-Win" / "backups"
+    """Return the default backup root under the platform app data directory."""
+    return app_data_dir() / "backups"
 
 
 def _compute_size(path: Path) -> int:

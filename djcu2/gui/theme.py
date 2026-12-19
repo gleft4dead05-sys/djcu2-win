@@ -37,7 +37,7 @@ COLORS = {
 
 DARK_STUDIO_STYLESHEET = f"""
 * {{
-    font-family: "Segoe UI", "Inter", "Arial", sans-serif;
+    font-family: "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 12px;
     color: {COLORS["text_primary"]};
 }}
@@ -450,7 +450,8 @@ def apply_theme(app: Optional[QApplication] = None, widget: Optional[QWidget] = 
     if isinstance(target_app, QApplication):
         target_app.setStyle("Fusion")
         target_app.setPalette(build_dark_palette())
-        target_app.setFont(QFont("Segoe UI", 9))
+        base_font = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+        target_app.setFont(QFont(base_font, 9))
         target_app.setStyleSheet(DARK_STUDIO_STYLESHEET)
     if widget is not None:
         widget.setStyleSheet(DARK_STUDIO_STYLESHEET)

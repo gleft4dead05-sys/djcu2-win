@@ -7,10 +7,17 @@ import ntpath
 import os
 from pathlib import Path
 from typing import Optional
-from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    file_uri_to_path,
+    is_linux_platform,
+    iter_wine_user_dirs,
+    path_to_file_uri,
+)
 from djcu2.core.model import (
     BeatGrid,
     BeatMarker,
@@ -27,10 +34,8 @@ from djcu2.core.model import (
 )
 from djcu2.core.translate import (
     apply_path_remaps,
-    file_uri_to_windows_path,
     nearest_rekordbox_color,
     normalize_key,
-    windows_path_to_file_uri,
 )
 
 PRODUCT_NAME = "rekordbox"
@@ -112,17 +117,11 @@ def _parse_metro_beats(metro: Optional[str]) -> int:
 
 
 def _location_to_path(location: str) -> str:
-    if not location:
-        return ""
-    s = location.strip()
-    low = s.lower()
-    if low.startswith("file://localhost//"):
-        body = unquote(s[len("file://localhost//") :])
-        return "\\\\" + body.lstrip("/").replace("/", "\\")
-    if low.startswith("file://") and not low.startswith("file:///") and not low.startswith("file://localhost"):
-        body = unquote(s[7:])
-        return "\\\\" + body.lstrip("/").replace("/", "\\")
-    return file_uri_to_windows_path(s)
+    return file_uri_to_path(location)
+
+
+def _path_to_location(path: str) -> str:
+    return path_to_file_uri(path)
 
 
 def _parse_track_element(el: ET.Element) -> Track:
@@ -477,7 +476,7 @@ def _build_track_element(
         el.set("PlayCount", "0")
         el.set("Rating", "0")
 
-    el.set("Location", windows_path_to_file_uri(track.file_path))
+    el.set("Location", _path_to_location(track.file_path))
     el.set("Remixer", track.remixer or "")
     key_str = normalize_key(track.musical_key, options.key_format) if track.musical_key else ""
     el.set("Tonality", key_str or track.musical_key or "")
@@ -989,13 +988,14 @@ class RekordboxXMLAdapter(BaseAdapter):
         )
 
     def detect_default_paths(self) -> list[str]:
-        """Auto-detect existing Rekordbox XML paths on Windows (strictly read-only)."""
+        """Auto-detect existing Rekordbox XML paths on Windows and Linux (strictly read-only)."""
         candidates: list[Path] = []
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            rb_dir = Path(appdata) / "Pioneer" / "rekordbox"
-            if rb_dir.is_dir():
-                candidates.append(rb_dir / "rekordbox.xml")
+
+        def _collect_rb_dir(rb_dir: Path) -> None:
+            if not rb_dir.is_dir():
+                return
+            candidates.append(rb_dir / "rekordbox.xml")
+            try:
                 for xml_file in sorted(rb_dir.glob("*.xml")):
                     if xml_file.name.lower() != "rekordbox.settings":
                         candidates.append(xml_file)
@@ -1004,6 +1004,12 @@ class RekordboxXMLAdapter(BaseAdapter):
                     if sub_dir.is_dir():
                         for xml_file in sorted(sub_dir.glob("*.xml")):
                             candidates.append(xml_file)
+            except OSError:
+                return
+
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            _collect_rb_dir(Path(appdata) / "Pioneer" / "rekordbox")
 
         home = Path.home()
         for rel in (
@@ -1013,13 +1019,15 @@ class RekordboxXMLAdapter(BaseAdapter):
         ):
             candidates.append(home / rel)
 
-        seen: set[str] = set()
-        found: list[str] = []
-        for cand in candidates:
-            if cand.is_file():
-                resolved = str(cand)
-                norm = resolved.lower()
-                if norm not in seen:
-                    seen.add(norm)
-                    found.append(resolved)
-        return found
+        if is_linux_platform():
+            xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+            if xdg_data:
+                _collect_rb_dir(Path(xdg_data) / "Pioneer" / "rekordbox")
+            _collect_rb_dir(home / ".local" / "share" / "Pioneer" / "rekordbox")
+            for wine_user in iter_wine_user_dirs(home):
+                _collect_rb_dir(wine_user / "AppData" / "Roaming" / "Pioneer" / "rekordbox")
+                candidates.append(wine_user / "Documents" / "rekordbox.xml")
+                candidates.append(wine_user / "Music" / "rekordbox.xml")
+
+        existing = [cand for cand in candidates if cand.is_file()]
+        return dedup_paths(existing)

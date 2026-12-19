@@ -1,4 +1,4 @@
-"""Generate a crisp multi-resolution Windows .ico icon for DJCU2-Win using PySide6."""
+"""Generate crisp Windows .ico and Linux/desktop .png icons for DJCU2-Win using PySide6."""
 
 from __future__ import annotations
 
@@ -117,11 +117,22 @@ def build_ico(output_path: Path) -> None:
     output_path.write_bytes(header + b"".join(dir_entries) + b"".join(data for _, data in frames))
 
 
+def build_png(output_path: Path, size: int = 256) -> None:
+    app = QGuiApplication.instance() or QGuiApplication([])
+    _ = app
+    png_bytes = _render_icon_png(size)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(png_bytes)
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     out_ico = root / "djcu2" / "assets" / "djcu2.ico"
+    out_png = root / "djcu2" / "assets" / "djcu2.png"
     build_ico(out_ico)
+    build_png(out_png, size=256)
     print(f"Generated icon: {out_ico} ({out_ico.stat().st_size} bytes)")
+    print(f"Generated PNG icon: {out_png} ({out_png.stat().st_size} bytes)")
     return 0
 
 

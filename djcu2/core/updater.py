@@ -18,6 +18,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from djcu2 import __version__
+from djcu2.core.platform_paths import app_config_dir, is_linux
 
 DEFAULT_GITHUB_REPO = "gleft4dead05-sys/djcu2-win"
 DEFAULT_CHECK_INTERVAL_HOURS = 24.0
@@ -124,11 +125,8 @@ def is_safe_http_url(url: str) -> bool:
 
 
 def default_update_settings_path() -> Path:
-    """Return the default Windows settings path under %LOCALAPPDATA%\\DJCU2-Win."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "DJCU2-Win" / "update_settings.json"
-    return Path.home() / "AppData" / "Local" / "DJCU2-Win" / "update_settings.json"
+    """Return the default update settings path under the platform config directory."""
+    return app_config_dir() / "update_settings.json"
 
 
 @dataclass
@@ -308,13 +306,35 @@ def _is_auxiliary_asset(name: str) -> bool:
     return lower.endswith((".sha256", ".sha256sum", ".sig", ".asc", ".minisig"))
 
 
-def select_preferred_windows_asset(assets: list[UpdateAsset]) -> Optional[UpdateAsset]:
-    """Select the best Windows release asset from ``assets``."""
+def select_preferred_asset(
+    assets: list[UpdateAsset],
+    platform: Optional[str] = None,
+) -> Optional[UpdateAsset]:
+    """Select the best release asset from ``assets`` for the current or requested platform."""
     candidates = [a for a in assets if not _is_auxiliary_asset(a.name)]
     if not candidates:
         return None
 
-    def _rank(asset: UpdateAsset) -> tuple[int, str]:
+    if is_linux(platform):
+
+        def _rank_linux(asset: UpdateAsset) -> tuple[int, str]:
+            lower = asset.name.lower()
+            is_linux_archive = lower.endswith((".tar.gz", ".appimage", ".zip"))
+            if "linux" in lower and ("x64" in lower or "x86_64" in lower) and is_linux_archive:
+                return (0, lower)
+            if "linux" in lower and (
+                is_linux_archive or lower.endswith((".tgz", ".tar.xz", ".deb", ".rpm"))
+            ):
+                return (1, lower)
+            if lower.endswith(".tar.gz"):
+                return (2, lower)
+            if lower.endswith(".zip"):
+                return (3, lower)
+            return (4, lower)
+
+        return min(candidates, key=_rank_linux)
+
+    def _rank_windows(asset: UpdateAsset) -> tuple[int, str]:
         lower = asset.name.lower()
         if "win" in lower and "x64" in lower and lower.endswith(".zip"):
             return (0, lower)
@@ -324,7 +344,12 @@ def select_preferred_windows_asset(assets: list[UpdateAsset]) -> Optional[Update
             return (2, lower)
         return (3, lower)
 
-    return min(candidates, key=_rank)
+    return min(candidates, key=_rank_windows)
+
+
+def select_preferred_windows_asset(assets: list[UpdateAsset]) -> Optional[UpdateAsset]:
+    """Select the best Windows release asset from ``assets``."""
+    return select_preferred_asset(assets, platform="win32")
 
 
 def _resolve_github_token() -> Optional[str]:
@@ -462,7 +487,7 @@ def _build_check_result(
 ) -> UpdateCheckResult:
     latest_norm = normalize_version(latest_version_raw)
     safe_release_url = release_url if is_safe_http_url(release_url) else ""
-    preferred = select_preferred_windows_asset(assets)
+    preferred = select_preferred_asset(assets)
     newer = is_newer_version(latest_norm, current_version)
     if newer:
         status = UpdateStatus.UPDATE_AVAILABLE

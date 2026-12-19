@@ -11,7 +11,13 @@ from typing import Optional
 import uuid
 import xml.etree.ElementTree as ET
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    is_linux_platform,
+    iter_wine_user_dirs,
+)
 from djcu2.core.model import (
     BeatGrid,
     BeatMarker,
@@ -1061,9 +1067,10 @@ class TraktorNMLAdapter(BaseAdapter):
         )
 
     def detect_default_paths(self) -> list[str]:
-        """Auto-detect existing Traktor NML files under Documents/Native Instruments/Traktor* (read-only)."""
+        """Auto-detect existing Traktor NML files on Windows and Linux (read-only)."""
         candidates: list[Path] = []
-        doc_roots = [Path.home() / "Documents"]
+        home = Path.home()
+        doc_roots = [home / "Documents"]
         userprofile = os.environ.get("USERPROFILE")
         if userprofile:
             up_docs = Path(userprofile) / "Documents"
@@ -1075,6 +1082,17 @@ class TraktorNMLAdapter(BaseAdapter):
             if od_docs not in doc_roots:
                 doc_roots.append(od_docs)
 
+        if is_linux_platform():
+            xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+            if xdg_data:
+                doc_roots.append(Path(xdg_data))
+            doc_roots.append(home / ".local" / "share")
+            for wine_user in iter_wine_user_dirs(home):
+                for sub in ("Documents", "My Documents"):
+                    wdocs = wine_user / sub
+                    if wdocs not in doc_roots:
+                        doc_roots.append(wdocs)
+
         for docs in doc_roots:
             ni_dir = docs / "Native Instruments"
             if ni_dir.is_dir():
@@ -1085,13 +1103,4 @@ class TraktorNMLAdapter(BaseAdapter):
                             candidates.append(nml_file)
             candidates.append(docs / "collection.nml")
 
-        seen: set[str] = set()
-        found: list[str] = []
-        for cand in candidates:
-            if cand.is_file():
-                resolved = str(cand)
-                norm = resolved.lower()
-                if norm not in seen:
-                    seen.add(norm)
-                    found.append(resolved)
-        return found
+        return dedup_paths(cand for cand in candidates if cand.is_file())

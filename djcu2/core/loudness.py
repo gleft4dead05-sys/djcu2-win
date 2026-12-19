@@ -36,9 +36,18 @@ AUDIO_EXTENSIONS = {
 }
 
 REPLAYGAIN_REFERENCE_LUFS = -18.0
-_SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 _FFMPEG_CHECKED: Optional[Path] = None
 _FFMPEG_CHECKED_INIT = False
+
+
+def _subprocess_kwargs() -> dict[str, int]:
+    """Return platform-safe subprocess kwargs (CREATE_NO_WINDOW only on Windows)."""
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            return {"creationflags": int(flags)}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -89,11 +98,24 @@ def _ffmpeg_supports_loudnorm(candidate: Path) -> bool:
             capture_output=True,
             text=True,
             timeout=10,
-            creationflags=_SUBPROCESS_FLAGS,
+            **_subprocess_kwargs(),
         )
         return proc.returncode == 0 and "loudnorm" in (proc.stdout + proc.stderr)
     except Exception:
         return False
+
+
+def _is_windowsapps_stub(candidate: Path) -> bool:
+    """Return True for Microsoft Store WindowsApps zero-byte app execution aliases."""
+    if sys.platform != "win32":
+        return False
+    norm = str(candidate).replace("/", "\\").lower()
+    if "\\windowsapps\\" not in norm:
+        return False
+    try:
+        return candidate.stat().st_size == 0
+    except OSError:
+        return True
 
 
 def find_ffmpeg(*, refresh: bool = False) -> Optional[Path]:
@@ -106,6 +128,7 @@ def find_ffmpeg(*, refresh: bool = False) -> Optional[Path]:
     if _FFMPEG_CHECKED_INIT and not refresh:
         return _FFMPEG_CHECKED
 
+    is_win = sys.platform == "win32"
     candidates: list[Path] = []
     env_override = os.environ.get("DJCU2_FFMPEG_PATH")
     if env_override:
@@ -123,13 +146,24 @@ def find_ffmpeg(*, refresh: bool = False) -> Optional[Path]:
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         mp = Path(meipass)
-        for pattern in (
-            "imageio_ffmpeg/binaries/ffmpeg*.exe",
-            "imageio_ffmpeg/binaries/ffmpeg*",
-            "ffmpeg.exe",
-            "ffmpeg",
-        ):
-            candidates.extend(sorted(mp.glob(pattern)))
+        patterns = (
+            (
+                "imageio_ffmpeg/binaries/ffmpeg*.exe",
+                "imageio_ffmpeg/binaries/ffmpeg*",
+                "ffmpeg.exe",
+                "ffmpeg",
+            )
+            if is_win
+            else (
+                "imageio_ffmpeg/binaries/ffmpeg*",
+                "ffmpeg",
+            )
+        )
+        for pattern in patterns:
+            for found in sorted(mp.glob(pattern)):
+                if not is_win and found.suffix.lower() == ".exe":
+                    continue
+                candidates.append(found)
 
     which_ffmpeg = shutil.which("ffmpeg")
     if which_ffmpeg:
@@ -138,10 +172,12 @@ def find_ffmpeg(*, refresh: bool = False) -> Optional[Path]:
     seen: set[str] = set()
     resolved: Optional[Path] = None
     for cand in candidates:
-        key = str(cand).lower()
+        key = str(cand).lower() if is_win else str(cand)
         if key in seen:
             continue
         seen.add(key)
+        if _is_windowsapps_stub(cand):
+            continue
         if _ffmpeg_supports_loudnorm(cand):
             resolved = cand
             break
@@ -221,7 +257,7 @@ def measure_loudness(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            creationflags=_SUBPROCESS_FLAGS,
+            **_subprocess_kwargs(),
         )
     except Exception:
         return None
@@ -349,7 +385,7 @@ def normalize_audio_file(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            creationflags=_SUBPROCESS_FLAGS,
+            **_subprocess_kwargs(),
         )
         if proc.returncode != 0 or not tmp_path.is_file() or tmp_path.stat().st_size == 0:
             raise RuntimeError(

@@ -1,6 +1,6 @@
 # DJCU2-Win (DJ Conversion Utility 2 for Windows)
 
-A native Windows PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, **3-Band RGB DJ Waveforms**, **Mashup & Transition Finder**, and **Automatic Update Checking**.
+A native Windows and Linux PySide6 desktop application and CLI for converting DJ libraries, playlists, hot cues, memory cues, loops, track/cue colors, and static/dynamic beatgrids across major DJ ecosystems — plus **Single-Copy Dual Rekordbox + Engine DJ USB Sync**, **EBU R128 Volume Normalization**, **Harmonic DJ Set Designer**, **Music Discovery**, **3-Band RGB DJ Waveforms**, **Mashup & Transition Finder**, and **Automatic Update Checking**.
 
 ## Screenshots
 
@@ -84,10 +84,45 @@ Or use the CLI:
 .\.venv\Scripts\python.exe -m djcu2 update
 ```
 
+## Quick Start (Linux)
+
+On Ubuntu/Debian-based distributions, install the Qt6 runtime dependencies if not already present:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 libxcb-cursor0 libpulse0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+```
+
+Create a virtual environment and install DJCU2-Win:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e . --no-build-isolation --no-deps
+chmod +x ./djcu2.sh
+```
+
+Launch the desktop GUI:
+
+```bash
+./djcu2.sh gui
+```
+
+Or use the CLI:
+
+```bash
+./djcu2.sh detect
+./djcu2.sh demo
+./djcu2.sh usb drives
+./djcu2.sh convert --from rekordbox_xml --source ~/rekordbox.xml --to traktor_nml=~/out/collection.nml --dry-run
+./djcu2.sh mashup --demo
+./djcu2.sh update
+```
+
 ## Safety & Backups
 
 - Source libraries are always opened **strictly read-only**.
-- Before overwriting any existing target file or directory (unless `--dry-run` is active), `BackupManager` creates a timestamped snapshot under `%LOCALAPPDATA%\DJCU2-Win\backups`.
+- Before overwriting any existing target file or directory (unless `--dry-run` is active), `BackupManager` creates a timestamped snapshot under `%LOCALAPPDATA%\DJCU2-Win\backups` (Windows) or `${XDG_DATA_HOME:-~/.local/share}/djcu2-win/backups` (Linux).
 - Run tests cleanly in isolation:
 
 ```powershell
@@ -112,6 +147,27 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
 ```
 
 Outputs are written to `dist\`:
-- `dist\DJCU2-Win-v2.2.1-win-x64\` (portable extracted app folder)
-- `dist\DJCU2-Win-v2.2.1-win-x64.zip` (distributable portable archive)
-- `dist\DJCU2-Win-v2.2.1-win-x64.zip.sha256` (SHA-256 checksum)
+- `dist\DJCU2-Win-v2.3.0-win-x64\` (portable extracted app folder)
+- `dist\DJCU2-Win-v2.3.0-win-x64.zip` (distributable portable archive)
+- `dist\DJCU2-Win-v2.3.0-win-x64.zip.sha256` (SHA-256 checksum)
+
+## Standalone Linux Release Packaging
+
+Build a self-contained portable Linux x64 bundle (no Python installation required on the target machine) containing `DJCU2-Win` (GUI), `djcu2-cli` (CLI), and all PySide6/Qt6, `mutagen`, bundled FFmpeg (`imageio-ffmpeg`), and SQLite dependencies inside `_internal/`:
+
+```bash
+chmod +x ./scripts/build_linux.sh
+./scripts/build_linux.sh
+```
+
+Outputs are written to `dist/`:
+- `dist/DJCU2-Win-v2.3.0-linux-x64/` (portable extracted app folder)
+- `dist/DJCU2-Win-v2.3.0-linux-x64.tar.gz` (distributable portable archive)
+- `dist/DJCU2-Win-v2.3.0-linux-x64.tar.gz.sha256` (SHA-256 checksum)
+
+To install a user-local Freedesktop desktop entry, application icon (`~/.local/share/icons/hicolor/256x256/apps/djcu2-win.png`), and `~/.local/bin/djcu2-cli` symlink from the extracted bundle (no `sudo` required):
+
+```bash
+cd dist/DJCU2-Win-v2.3.0-linux-x64
+./install_linux_desktop.sh
+```

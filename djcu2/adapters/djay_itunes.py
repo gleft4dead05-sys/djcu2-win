@@ -13,7 +13,16 @@ import sqlite3
 from typing import Any, Optional
 import uuid
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import (
+    AdapterCapabilities,
+    BaseAdapter,
+    dedup_paths,
+    file_uri_to_path,
+    is_linux_platform,
+    is_windows_platform,
+    iter_wine_user_dirs,
+    path_to_file_uri,
+)
 from djcu2.core.model import (
     BeatGrid,
     BeatMarker,
@@ -28,11 +37,7 @@ from djcu2.core.model import (
     Track,
     canonicalize_path,
 )
-from djcu2.core.translate import (
-    file_uri_to_windows_path,
-    prepare_library_for_conversion,
-    windows_path_to_file_uri,
-)
+from djcu2.core.translate import prepare_library_for_conversion
 
 _DJAY_SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS metadata (
@@ -268,24 +273,65 @@ class DjayProAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Detect Algoriddim djay Pro libraries on Windows (read-only)."""
-        found: list[str] = []
-        local_app = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-        candidates: list[Path] = [
-            local_app / "Algoriddim" / "djay Pro" / "MediaLibrary.db",
-            local_app / "Algoriddim" / "MediaLibrary.db",
-            Path.home() / "Music" / "djay" / "djay Media Library.djayMediaLibrary",
-        ]
-        packages_dir = local_app / "Packages"
-        if packages_dir.is_dir():
-            for pkg in packages_dir.glob("59BEBC1A.djayPro*"):
-                candidates.append(
-                    pkg / "LocalState" / "Library" / "djay Media Library.djayMediaLibrary"
+        """Detect Algoriddim djay Pro libraries on Windows and Linux (read-only)."""
+        home = Path.home()
+        candidates: list[Path] = []
+
+        local_env = (os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_env or is_windows_platform():
+            local_app = Path(local_env) if local_env else (home / "AppData" / "Local")
+            candidates.extend(
+                [
+                    local_app / "Algoriddim" / "djay Pro" / "MediaLibrary.db",
+                    local_app / "Algoriddim" / "MediaLibrary.db",
+                ]
+            )
+            packages_dir = local_app / "Packages"
+            try:
+                if packages_dir.is_dir():
+                    for pkg in packages_dir.glob("59BEBC1A.djayPro*"):
+                        candidates.append(
+                            pkg / "LocalState" / "Library" / "djay Media Library.djayMediaLibrary"
+                        )
+            except OSError:
+                pass
+
+        candidates.extend(
+            [
+                home / "Music" / "djay" / "djay Media Library.djayMediaLibrary",
+                home / "Music" / "djay" / "MediaLibrary.db",
+            ]
+        )
+
+        if is_linux_platform():
+            xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+            data_roots = [Path(xdg_data)] if xdg_data else []
+            data_roots.append(home / ".local" / "share")
+            for data_root in data_roots:
+                candidates.extend(
+                    [
+                        data_root / "Algoriddim" / "djay Pro" / "MediaLibrary.db",
+                        data_root / "Algoriddim" / "MediaLibrary.db",
+                        data_root / "djay" / "MediaLibrary.db",
+                    ]
                 )
+            for wine_user in iter_wine_user_dirs(home):
+                candidates.extend(
+                    [
+                        wine_user / "AppData" / "Local" / "Algoriddim" / "djay Pro" / "MediaLibrary.db",
+                        wine_user / "AppData" / "Local" / "Algoriddim" / "MediaLibrary.db",
+                        wine_user / "Music" / "djay" / "djay Media Library.djayMediaLibrary",
+                    ]
+                )
+
+        existing: list[Path] = []
         for cand in candidates:
-            if cand.exists() and str(cand) not in found:
-                found.append(str(cand))
-        return found
+            try:
+                if cand.exists():
+                    existing.append(cand)
+            except OSError:
+                continue
+        return dedup_paths(existing)
 
     def read(self, source_path: str) -> Library:
         """Read djay Pro SQLite (normalized or YapDatabase) or JSON library read-only."""
@@ -531,7 +577,7 @@ class DjayProAdapter(BaseAdapter):
 
     def _track_from_json_dict(self, tid: str, payload: dict[str, Any]) -> Track:
         raw_path = str(payload.get("filePath") or payload.get("location") or "")
-        file_path = file_uri_to_windows_path(raw_path) if raw_path.lower().startswith("file://") else raw_path
+        file_path = file_uri_to_path(raw_path) if raw_path.lower().startswith("file://") else raw_path
         cues: list[CuePoint] = []
         for idx, c in enumerate(payload.get("cuePoints", payload.get("cues", []))):
             ctype_raw = str(c.get("type", "hot_cue"))
@@ -1017,14 +1063,37 @@ class ITunesXMLAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Detect iTunes / Apple Music XML library paths on Windows (read-only)."""
-        music_dir = Path.home() / "Music"
-        candidates = [
+        """Detect iTunes / Apple Music / Mixxx XML library paths on Windows and Linux (read-only)."""
+        home = Path.home()
+        music_dir = home / "Music"
+        candidates: list[Path] = [
             music_dir / "iTunes" / "iTunes Music Library.xml",
             music_dir / "iTunes" / "iTunes Library.xml",
             music_dir / "Apple Music" / "Apple Music Library.xml",
         ]
-        return [str(p) for p in candidates if p.is_file()]
+        if is_linux_platform():
+            candidates.extend(
+                [
+                    music_dir / "Mixxx" / "iTunes Music Library.xml",
+                    home / ".mixxx" / "iTunes Music Library.xml",
+                    music_dir / "Library.xml",
+                ]
+            )
+            for wine_user in iter_wine_user_dirs(home):
+                candidates.extend(
+                    [
+                        wine_user / "Music" / "iTunes" / "iTunes Music Library.xml",
+                        wine_user / "Music" / "iTunes" / "iTunes Library.xml",
+                    ]
+                )
+        existing: list[Path] = []
+        for p in candidates:
+            try:
+                if p.is_file():
+                    existing.append(p)
+            except OSError:
+                continue
+        return dedup_paths(existing)
 
     def read(self, source_path: str) -> Library:
         """Read an iTunes / Apple Music XML plist strictly read-only."""
@@ -1054,7 +1123,7 @@ class ITunesXMLAdapter(BaseAdapter):
             itunes_id_to_canonical[raw_tid] = track_id
 
             location = str(tdict.get("Location", ""))
-            file_path = file_uri_to_windows_path(location) if location else ""
+            file_path = file_uri_to_path(location) if location else ""
 
             raw_rating = int(tdict.get("Rating", 0) or 0)
             rating = min(5, max(0, round(raw_rating / 20))) if raw_rating > 5 else raw_rating
@@ -1269,7 +1338,7 @@ class ITunesXMLAdapter(BaseAdapter):
                 "Kind": "MPEG audio file",
                 "Track Type": "File",
                 "Persistent ID": persistent_id,
-                "Location": windows_path_to_file_uri(track.file_path) if track.file_path else "",
+                "Location": path_to_file_uri(track.file_path) if track.file_path else "",
             }
             if track.grouping:
                 entry["Grouping"] = track.grouping

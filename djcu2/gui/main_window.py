@@ -115,15 +115,25 @@ def _safe_get_adapter(fmt: FormatId) -> BaseAdapter:
 
 
 def _resolve_app_icon_path() -> Optional[Path]:
-    """Return path to djcu2.ico in frozen PyInstaller bundle or source tree."""
+    """Return path to app icon (.ico on Windows, .png on Linux/macOS) in frozen bundle or source tree."""
+    filenames = (
+        ("djcu2.ico", "djcu2.png")
+        if sys.platform == "win32"
+        else ("djcu2.png", "djcu2.ico")
+    )
+    search_dirs: list[Path] = []
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
-            bundled = Path(meipass) / "djcu2" / "assets" / "djcu2.ico"
-            if bundled.is_file():
-                return bundled
-    local = Path(__file__).resolve().parent.parent / "assets" / "djcu2.ico"
-    return local if local.is_file() else None
+            search_dirs.append(Path(meipass) / "djcu2" / "assets")
+    search_dirs.append(Path(__file__).resolve().parent.parent / "assets")
+
+    for base in search_dirs:
+        for fname in filenames:
+            candidate = base / fname
+            if candidate.is_file():
+                return candidate
+    return None
 
 
 class MainWindow(QMainWindow):
@@ -448,7 +458,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("TitleLabel")
         top_row.addWidget(title)
 
-        sub = QLabel("Windows DJ Library Converter")
+        sub = QLabel("Cross-Platform DJ Library Converter")
         sub.setObjectName("MutedLabel")
         top_row.addWidget(sub)
 
@@ -459,7 +469,7 @@ class MainWindow(QMainWindow):
         top_row.addStretch()
 
         self.detect_btn = QPushButton("Re-Detect")
-        self.detect_btn.setToolTip("Scan default Windows DJ library locations (read-only)")
+        self.detect_btn.setToolTip("Scan default DJ library locations (read-only)")
         self.detect_btn.clicked.connect(self.refresh_detected_sources)
         top_row.addWidget(self.detect_btn)
 
