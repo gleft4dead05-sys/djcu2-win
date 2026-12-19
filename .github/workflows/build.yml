@@ -52,7 +52,7 @@ jobs:
       - name: Create venv and install dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install --upgrade pip "setuptools>=68.0" wheel
           .venv/bin/pip install -r requirements.txt "pyinstaller>=6.0.0"
           .venv/bin/pip install -e . --no-build-isolation --no-deps
 
@@ -98,7 +98,7 @@ jobs:
         shell: powershell
         run: |
           python -m venv .venv
-          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip "setuptools>=68.0" wheel
           .\.venv\Scripts\pip.exe install -r requirements.txt "pyinstaller>=6.0.0"
           .\.venv\Scripts\pip.exe install -e . --no-build-isolation --no-deps
 

@@ -246,10 +246,13 @@ class CrateWishlist:
             links = it.buy_links()
             bp = f"[Beatport]({links['beatport']})"
             bc = f"[Bandcamp]({links['bandcamp']})"
+            artist_md = it.artist.replace("|", "\\|") or "-"
+            title_md = it.title.replace("|", "\\|")
+            reason_md = it.reason.replace("|", "\\|")
             lines.append(
-                f"| {idx} | {it.artist.replace('|', '\\|') or '-'} | "
-                f"{it.title.replace('|', '\\|')} | {bpm_str} | {it.musical_key or '-'} | "
-                f"`{it.source.value}` | {bp} · {bc} | {it.reason.replace('|', '\\|')} |"
+                f"| {idx} | {artist_md} | "
+                f"{title_md} | {bpm_str} | {it.musical_key or '-'} | "
+                f"`{it.source.value}` | {bp} · {bc} | {reason_md} |"
             )
         return "\n".join(lines) + "\n"
 

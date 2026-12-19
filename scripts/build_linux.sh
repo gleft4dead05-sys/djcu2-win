@@ -86,7 +86,7 @@ chmod +x "${BUNDLE_DIR}/install_linux_desktop.sh"
 cp -f "${PROJECT_ROOT}/packaging/djcu2-win.desktop" "${BUNDLE_DIR}/djcu2-win.desktop"
 
 cat > "${BUNDLE_DIR}/QUICKSTART.txt" <<'EOF'
-DJCU2-Win v2.2.1 (Portable Linux x64)
+DJCU2-Win v2.3.0 (Portable Linux x64)
 =====================================
 
 No Python installation required -- Python, PySide6/Qt6, mutagen, bundled FFmpeg

@@ -1434,8 +1434,10 @@ def export_set_sheet_markdown(dj_set: DJSet, library: Library) -> str:
         else:
             flow_str = "Finale"
         notes_str = entry.notes.replace("|", "\\|").replace("\n", " ").strip()
+        title_md = title.replace("|", "\\|")
+        artist_md = artist.replace("|", "\\|")
         lines.append(
-            f"| {idx + 1} | {title.replace('|', '\\|')} | {artist.replace('|', '\\|')} | "
+            f"| {idx + 1} | {title_md} | {artist_md} | "
             f"{bpm_str} | {key_str} | {energy_str}/10 | {mix_in_str} | {mix_out_str} | "
             f"{overlap_str} | `{trans_str}` | {flow_str} | {notes_str} |"
         )
