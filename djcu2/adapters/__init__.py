@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import Union
 
-from djcu2.adapters.base import AdapterCapabilities, BaseAdapter
+from djcu2.adapters.base import AdapterCapabilities, BaseAdapter, iter_macos_volumes
 from djcu2.core.model import FormatId
 
 ADAPTER_SPECS: dict[FormatId, tuple[str, str]] = {
@@ -55,7 +55,7 @@ def list_adapters() -> list[BaseAdapter]:
 
 
 def detect_all_sources() -> dict[FormatId, list[str]]:
-    """Scan default Windows locations for all available DJ library adapters."""
+    """Scan default platform locations for all available DJ library adapters (read-only)."""
     detected: dict[FormatId, list[str]] = {}
     for adapter in list_adapters():
         try:
@@ -72,5 +72,6 @@ __all__ = [
     "BaseAdapter",
     "detect_all_sources",
     "get_adapter",
+    "iter_macos_volumes",
     "list_adapters",
 ]

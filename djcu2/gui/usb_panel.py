@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
@@ -510,7 +511,9 @@ class DualUSBPanel(QWidget):
 
         sel_row.addWidget(QLabel("Target Root:"))
         self.usb_path_edit = QLineEdit()
-        self.usb_path_edit.setPlaceholderText("e.g. E:\\ (Windows) or /media/user/DJUSB (Linux)")
+        self.usb_path_edit.setPlaceholderText(
+            "e.g. E:\\ (Windows), /media/user/DJUSB (Linux), or /Volumes/DJ_USB (macOS)"
+        )
         self.usb_path_edit.textChanged.connect(self._on_path_text_changed)
         sel_row.addWidget(self.usb_path_edit, 3)
 
@@ -887,7 +890,15 @@ class DualUSBPanel(QWidget):
             self.set_target_path(str(root))
 
     def _on_browse_folder(self) -> None:
-        start_dir = self.usb_path_edit.text().strip() or str(Path.home())
+        default_dir = str(Path.home())
+        if sys.platform == "darwin" and Path("/Volumes").is_dir():
+            default_dir = "/Volumes"
+        elif sys.platform.startswith("linux"):
+            for cand in (Path("/run/media"), Path("/media")):
+                if cand.is_dir():
+                    default_dir = str(cand)
+                    break
+        start_dir = self.usb_path_edit.text().strip() or default_dir
         chosen = QFileDialog.getExistingDirectory(
             self, "Select Target USB Drive or Folder", start_dir
         )
@@ -945,19 +956,39 @@ class DualUSBPanel(QWidget):
 
         fs_upper = (info.filesystem or "Unknown").upper()
         is_ntfs = "NTFS" in fs_upper
-        if is_ntfs:
+        is_apfs = "APFS" in fs_upper
+        if is_ntfs or is_apfs:
+            fs_label = "APFS" if is_apfs else "NTFS"
             _set_badge_state(
                 self.fs_badge,
-                f"⚠ {fs_upper} (NOT CDJ-COMPATIBLE)",
+                f"⚠ {info.filesystem or fs_label} (NOT CDJ-COMPATIBLE)",
                 "danger",
-                "Pioneer CDJs and Engine DJ hardware require FAT32 or exFAT (NTFS is not supported on standalone players).",
+                (
+                    f"{fs_label} is not supported on Pioneer CDJ/XDJ or Denon Engine OS standalone players. "
+                    "Format as FAT32, exFAT, or HFS+ before exporting."
+                ),
             )
-        elif fs_upper in ("FAT32", "FAT", "MSDOS"):
-            _set_badge_state(self.fs_badge, fs_upper, "success", "FAT32 is universally supported by Pioneer CDJ & Engine DJ.")
-        elif fs_upper == "EXFAT":
-            _set_badge_state(self.fs_badge, "exFAT", "accent", "exFAT is supported by modern Pioneer CDJ-3000/XDJ and Engine DJ.")
-        elif fs_upper in ("HFS+", "HFSPLUS"):
-            _set_badge_state(self.fs_badge, "HFS+", "accent", "HFS+ is supported by Pioneer CDJ/XDJ standalone players.")
+        elif any(tok in fs_upper for tok in ("FAT32", "FAT", "MS-DOS", "MSDOS")):
+            _set_badge_state(
+                self.fs_badge,
+                info.filesystem or fs_upper,
+                "success",
+                "FAT32 is universally supported by Pioneer CDJ & Engine DJ.",
+            )
+        elif "EXFAT" in fs_upper:
+            _set_badge_state(
+                self.fs_badge,
+                "exFAT",
+                "accent",
+                "exFAT is supported by modern Pioneer CDJ-3000/XDJ and Engine DJ.",
+            )
+        elif "HFS" in fs_upper or "MAC OS EXTENDED" in fs_upper:
+            _set_badge_state(
+                self.fs_badge,
+                info.filesystem or "HFS+",
+                "success",
+                "Mac OS Extended (Journaled / HFS+) is supported by Pioneer CDJ/XDJ standalone players.",
+            )
         elif fs_upper in ("EXT4", "EXT3", "EXT2", "BTRFS", "XFS"):
             _set_badge_state(
                 self.fs_badge,
@@ -1006,6 +1037,12 @@ class DualUSBPanel(QWidget):
             self.free_space_label.setText("Free Space: —")
 
         warnings = list(info.warnings)
+        if is_apfs and not any("apfs" in w.lower() for w in warnings):
+            warnings.insert(
+                0,
+                "APFS filesystem detected: Pioneer CDJ/XDJ players and Denon Engine OS do not support APFS. "
+                "Format as FAT32 (MS-DOS), exFAT, or Mac OS Extended (Journaled / HFS+) in Disk Utility.",
+            )
         if is_ntfs and not any("ntfs" in w.lower() for w in warnings):
             warnings.insert(
                 0,

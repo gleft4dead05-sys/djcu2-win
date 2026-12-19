@@ -18,7 +18,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from djcu2 import __version__
-from djcu2.core.platform_paths import app_config_dir, is_linux
+from djcu2.core.platform_paths import app_config_dir, is_linux, is_macos
 
 DEFAULT_GITHUB_REPO = "gleft4dead05-sys/djcu2-win"
 DEFAULT_CHECK_INTERVAL_HOURS = 24.0
@@ -306,11 +306,42 @@ def _is_auxiliary_asset(name: str) -> bool:
     return lower.endswith((".sha256", ".sha256sum", ".sig", ".asc", ".minisig"))
 
 
+def select_preferred_macos_asset(assets: list[UpdateAsset]) -> Optional[UpdateAsset]:
+    """Select the best macOS Apple Silicon release asset from ``assets``."""
+    candidates = [a for a in assets if not _is_auxiliary_asset(a.name)]
+    if not candidates:
+        return None
+
+    def _rank(asset: UpdateAsset) -> tuple[int, str]:
+        lower = asset.name.lower()
+        if "macos" in lower and "arm64" in lower and lower.endswith(".dmg"):
+            return (0, lower)
+        if "arm64" in lower and lower.endswith(".dmg"):
+            return (1, lower)
+        if "macos" in lower and "arm64" in lower and lower.endswith(".zip"):
+            return (2, lower)
+        if "arm64" in lower and lower.endswith(".zip"):
+            return (3, lower)
+        if lower.endswith(".dmg"):
+            return (4, lower)
+        if lower.endswith(".pkg"):
+            return (5, lower)
+        if "macos" in lower and lower.endswith(".zip"):
+            return (6, lower)
+        if lower.endswith(".zip"):
+            return (7, lower)
+        return (8, lower)
+
+    return min(candidates, key=_rank)
+
+
 def select_preferred_asset(
     assets: list[UpdateAsset],
     platform: Optional[str] = None,
 ) -> Optional[UpdateAsset]:
     """Select the best release asset from ``assets`` for the current or requested platform."""
+    if is_macos(platform):
+        return select_preferred_macos_asset(assets)
     candidates = [a for a in assets if not _is_auxiliary_asset(a.name)]
     if not candidates:
         return None

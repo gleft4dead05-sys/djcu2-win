@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import copy
-import ntpath
 import os
 from pathlib import Path
+import posixpath
 from typing import Optional
 import xml.etree.ElementTree as ET
 
@@ -15,6 +15,7 @@ from djcu2.adapters.base import (
     dedup_paths,
     file_uri_to_path,
     is_linux_platform,
+    is_macos_platform,
     iter_wine_user_dirs,
     path_to_file_uri,
 )
@@ -97,7 +98,7 @@ def _parse_rgb_attrs(el: ET.Element) -> Optional[RGBColor]:
 
 
 def _kind_for_path(path: str) -> str:
-    ext = ntpath.splitext(path or "")[1].lower()
+    ext = posixpath.splitext((path or "").replace("\\", "/"))[1].lower()
     if ext in _KIND_BY_EXT:
         return _KIND_BY_EXT[ext]
     return f"{ext[1:].upper()} File" if ext else ""
@@ -1018,6 +1019,20 @@ class RekordboxXMLAdapter(BaseAdapter):
             Path("Documents") / "djcu-rekordbox.xml",
         ):
             candidates.append(home / rel)
+
+        if is_macos_platform() or (home / "Library" / "Pioneer").is_dir():
+            pioneer_dir = home / "Library" / "Pioneer"
+            for sub in ("rekordbox", "rekordbox6", "rekordbox7", "rekordbox 6", "rekordbox 7", "share"):
+                sub_dir = pioneer_dir / sub
+                if sub_dir.is_dir():
+                    candidates.append(sub_dir / "rekordbox.xml")
+                    try:
+                        for xml_file in sorted(sub_dir.glob("*.xml")):
+                            if xml_file.name.lower() != "rekordbox.settings":
+                                candidates.append(xml_file)
+                    except OSError:
+                        continue
+            candidates.append(home / "Desktop" / "rekordbox.xml")
 
         if is_linux_platform():
             xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()

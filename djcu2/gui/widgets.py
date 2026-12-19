@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
@@ -45,6 +46,12 @@ from djcu2.core.model import (
 from djcu2.core.waveform import WaveformData
 from djcu2.gui.theme import COLORS, apply_dark_title_bar
 from djcu2.gui.waveform_widget import WAVEFORM_COLOR_MODES, paint_waveform_bars
+
+_UI_FONT_FAMILY = (
+    "SF Pro Text"
+    if sys.platform == "darwin"
+    else ("Segoe UI" if sys.platform == "win32" else "DejaVu Sans")
+)
 
 DEFAULT_HOT_CUE_COLORS = [
     "#EF4444",  # Pad 1 - Red
@@ -453,7 +460,7 @@ class CueTimelineWidget(QWidget):
         duration = self._effective_duration_ms()
 
         # Draw ruler ticks along top
-        painter.setFont(QFont("Segoe UI", 8))
+        painter.setFont(QFont(_UI_FONT_FAMILY, 8))
         step_ms = 30_000.0 if duration <= 300_000 else 60_000.0
         t = 0.0
         while t <= duration:
@@ -573,9 +580,9 @@ class CueTimelineWidget(QWidget):
                 tag = "G"
             if tag:
                 painter.setPen(QColor("#090C10"))
-                painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+                painter.setFont(QFont(_UI_FONT_FAMILY, 7, QFont.Weight.Bold))
                 painter.drawText(QRectF(x - 6, y_flag, 14, 13), Qt.AlignmentFlag.AlignCenter, tag)
-                painter.setFont(QFont("Segoe UI", 8))
+                painter.setFont(QFont(_UI_FONT_FAMILY, 8))
 
         painter.end()
 

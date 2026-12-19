@@ -299,7 +299,29 @@ class DjayProAdapter(BaseAdapter):
         candidates.extend(
             [
                 home / "Music" / "djay" / "djay Media Library.djayMediaLibrary",
+                home / "Music" / "djay" / "djay Media Library.djayMediaLibrary" / "MediaLibrary.db",
                 home / "Music" / "djay" / "MediaLibrary.db",
+                (
+                    home
+                    / "Library"
+                    / "Group Containers"
+                    / "VJXTL73S8G.com.algoriddim.djay-pro-mac"
+                    / "Library"
+                    / "Application Support"
+                    / "Algoriddim"
+                    / "djay Media Library.djayMediaLibrary"
+                ),
+                (
+                    home
+                    / "Library"
+                    / "Containers"
+                    / "com.algoriddim.djay-pro-mac"
+                    / "Data"
+                    / "Library"
+                    / "Application Support"
+                    / "Algoriddim"
+                    / "djay Media Library.djayMediaLibrary"
+                ),
             ]
         )
 
@@ -1067,6 +1089,8 @@ class ITunesXMLAdapter(BaseAdapter):
         home = Path.home()
         music_dir = home / "Music"
         candidates: list[Path] = [
+            music_dir / "Music" / "Library.xml",
+            music_dir / "Music" / "Music Library.xml",
             music_dir / "iTunes" / "iTunes Music Library.xml",
             music_dir / "iTunes" / "iTunes Library.xml",
             music_dir / "Apple Music" / "Apple Music Library.xml",

@@ -711,6 +711,10 @@ def _to_engine_relpath(file_path: str, lib_root: Path) -> str:
     if root_is_posix and not local_is_posix:
         return local.replace("\\", "/")
 
+    # Avoid POSIX os.path.relpath treating a Windows drive/UNC path as relative to cwd
+    if os.name != "nt" and (is_unc_path(local) or is_windows_drive_path(local)):
+        return local.replace("\\", "/")
+
     try:
         rel = os.path.relpath(os.path.normpath(local), start=os.path.normpath(root_str))
         return rel.replace("\\", "/")
@@ -851,13 +855,17 @@ class EngineDJAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Detect existing Engine Library directories on Windows, Linux, and mounted USB volumes (read-only)."""
+        """Detect existing Engine Library directories on Windows, Linux, macOS, and mounted USB volumes."""
+        from djcu2.adapters import base as _adapter_base
         from djcu2.core import platform_paths
 
         home = Path.home()
         candidates: list[Path] = [home / "Music" / "Engine Library"]
         for vol in platform_paths.iter_mounted_volumes():
             candidates.append(vol / "Engine Library")
+        if _adapter_base.is_macos_platform() or _adapter_base.DEFAULT_VOLUMES_ROOT != Path("/Volumes"):
+            for vol in _adapter_base.iter_macos_volumes():
+                candidates.append(vol / "Engine Library")
         if is_linux_platform():
             for wine_user in iter_wine_user_dirs(home):
                 candidates.append(wine_user / "Music" / "Engine Library")
@@ -1451,7 +1459,7 @@ class EngineDJAdapter(BaseAdapter):
             posixpath.basename((track.file_path or "").replace("\\", "/"))
             or posixpath.basename((rel_path or "").replace("\\", "/"))
         )
-        file_ext = Path(filename).suffix.lstrip(".").lower() or "mp3"
+        file_ext = posixpath.splitext(filename)[1].lstrip(".").lower() or "mp3"
         rating_100 = int(track.rating) * 20 if options.include_ratings_plays else 0
         is_played = 1 if (options.include_ratings_plays and track.play_count > 0) else 0
         is_locked = 1 if track.beatgrid.locked else 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import sys
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -275,7 +276,9 @@ class UpdateDialog(QDialog):
         self.download_status_label.setStyleSheet("color: #CBD5E1;")
         dl_top.addWidget(self.download_status_label, 1)
 
-        self.open_folder_btn = QPushButton("Open Folder")
+        self.open_folder_btn = QPushButton(
+            "Reveal in Finder" if sys.platform == "darwin" else "Open Folder"
+        )
         self.open_folder_btn.setProperty("variant", "secondary")
         self.open_folder_btn.setVisible(False)
         self.open_folder_btn.clicked.connect(self._open_downloaded_folder)
@@ -465,7 +468,12 @@ class UpdateDialog(QDialog):
                 sha_tag = " • SHA-256 verified" if asset.sha256_url else ""
                 meta_parts.append(f"Package: {asset.name} ({_format_size(asset.size_bytes)}{sha_tag})")
             else:
-                meta_parts.append("No Windows package asset attached; open release page.")
+                plat_label = (
+                    "macOS Apple Silicon"
+                    if sys.platform == "darwin"
+                    else ("Linux" if sys.platform.startswith("linux") else "Windows")
+                )
+                meta_parts.append(f"No {plat_label} package asset attached; open release page.")
             self.meta_label.setText("  •  ".join(meta_parts))
             self.release_notes_edit.setPlainText(
                 result.release_notes.strip() or "(No release notes provided for this release.)"

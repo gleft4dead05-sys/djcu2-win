@@ -13,6 +13,20 @@ from urllib.parse import quote, unquote
 from djcu2.core.model import ConversionOptions, FormatId, Library, TargetResult
 
 _WINE_SKIP_USERS = frozenset({"public", "default", "default user", "all users"})
+DEFAULT_VOLUMES_ROOT = Path("/Volumes")
+
+
+def is_macos_platform() -> bool:
+    """Return True when running on macOS (respects runtime sys.platform patching)."""
+    return sys.platform.startswith("darwin")
+
+
+def iter_macos_volumes(volumes_root: Optional[Path] = None) -> list[Path]:
+    """Return mounted non-boot subdirectories under /Volumes (read-only)."""
+    from djcu2.core import platform_paths
+
+    root = Path(volumes_root) if volumes_root is not None else DEFAULT_VOLUMES_ROOT
+    return platform_paths.iter_macos_volumes(volumes_root=root)
 
 
 def is_linux_platform() -> bool:
@@ -196,7 +210,7 @@ class BaseAdapter(ABC):
         """Write canonical Library into the target format at target_path."""
 
     def detect_default_paths(self) -> list[str]:
-        """Return existing default library paths detected on this machine (Windows or Linux)."""
+        """Return existing default library paths detected on this machine (Windows, Linux, or macOS)."""
         return []
 
     def default_export_path(self, base_dir: Optional[str] = None) -> str:

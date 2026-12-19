@@ -165,6 +165,14 @@ def find_ffmpeg(*, refresh: bool = False) -> Optional[Path]:
                     continue
                 candidates.append(found)
 
+    if not is_win:
+        for mac_path in (
+            Path("/opt/homebrew/bin/ffmpeg"),
+            Path("/usr/local/bin/ffmpeg"),
+            Path("/opt/local/bin/ffmpeg"),
+        ):
+            candidates.append(mac_path)
+
     which_ffmpeg = shutil.which("ffmpeg")
     if which_ffmpeg:
         candidates.append(Path(which_ffmpeg))

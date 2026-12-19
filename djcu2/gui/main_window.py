@@ -9,7 +9,15 @@ import sys
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeySequence,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -115,17 +123,24 @@ def _safe_get_adapter(fmt: FormatId) -> BaseAdapter:
 
 
 def _resolve_app_icon_path() -> Optional[Path]:
-    """Return path to app icon (.ico on Windows, .png on Linux/macOS) in frozen bundle or source tree."""
-    filenames = (
-        ("djcu2.ico", "djcu2.png")
-        if sys.platform == "win32"
-        else ("djcu2.png", "djcu2.ico")
-    )
+    """Return path to app icon (.ico on Windows, .icns on macOS, .png on Linux) in bundle or source."""
+    if sys.platform == "win32":
+        filenames = ("djcu2.ico", "djcu2.png")
+    elif sys.platform == "darwin":
+        filenames = ("djcu2.icns", "djcu2.png")
+    else:
+        filenames = ("djcu2.png", "djcu2.ico")
+
     search_dirs: list[Path] = []
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             search_dirs.append(Path(meipass) / "djcu2" / "assets")
+            search_dirs.append(Path(meipass))
+        # macOS .app bundle layout: <App>.app/Contents/MacOS/<exe> -> ../Resources/
+        resources_dir = Path(sys.executable).resolve().parent.parent / "Resources"
+        search_dirs.append(resources_dir / "djcu2" / "assets")
+        search_dirs.append(resources_dir)
     search_dirs.append(Path(__file__).resolve().parent.parent / "assets")
 
     for base in search_dirs:
@@ -189,6 +204,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self._build_ui(auto_detect=auto_detect)
+        self._build_menu_bar()
         app_inst = QApplication.instance()
         if isinstance(app_inst, QApplication) and app_inst.styleSheet() == get_stylesheet():
             self.setStyleSheet(get_stylesheet())
@@ -274,9 +290,14 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _infer_format_from_path(path: str) -> Optional[FormatId]:
-        lower = path.lower()
-        p = Path(path)
+        cleaned = path.rstrip("/\\")
+        lower = cleaned.lower()
+        p = Path(cleaned or path)
+        if lower.endswith(".djaymedialibrary") or p.name.lower() == "medialibrary.db":
+            return FormatId.DJAY_PRO
         if p.is_dir():
+            if (p / "MediaLibrary.db").exists():
+                return FormatId.DJAY_PRO
             if (
                 (p / "PIONEER" / "rekordbox" / "export.pdb").exists()
                 or (p / "PIONEER" / "rekordbox").exists()
@@ -287,7 +308,13 @@ class MainWindow(QMainWindow):
                 return FormatId.REKORDBOX_USB
             if (p / "_Serato_").exists() or p.name.lower() == "_serato_":
                 return FormatId.SERATO
-            if (p / "Database2").exists() or (p / "m.db").exists():
+            if (
+                (p / "Engine Library" / "Database2").exists()
+                or (p / "Engine Library" / "m.db").exists()
+                or (p / "Database2").exists()
+                or (p / "m.db").exists()
+                or p.name.lower() == "engine library"
+            ):
                 return FormatId.ENGINE_DJ
             return None
         if p.name.lower() == "export.pdb" or lower.endswith(".pdb"):
@@ -317,6 +344,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _build_ui(self, auto_detect: bool = True) -> None:
         central = QWidget()
+        central.setObjectName("CentralRoot")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCentralWidget(central)
         outer_layout = QVBoxLayout(central)
         outer_layout.setContentsMargins(8, 8, 8, 8)
@@ -334,6 +363,12 @@ class MainWindow(QMainWindow):
         self.mode_tabs.setDocumentMode(False)
         self.mode_tabs.setStyleSheet(
             f"""
+            QTabWidget {{
+                background-color: {COLORS["bg_root"]};
+            }}
+            QTabBar {{
+                background-color: {COLORS["bg_root"]};
+            }}
             QTabWidget::pane {{
                 border: none;
                 background-color: {COLORS["bg_root"]};
@@ -443,6 +478,70 @@ class MainWindow(QMainWindow):
 
         outer_layout.addWidget(self.mode_tabs, 1)
 
+    def _build_menu_bar(self) -> None:
+        """Build cross-platform (Windows, Linux, native macOS) top menu bar with shortcuts."""
+        menu_bar = self.menuBar()
+
+        self.file_menu = menu_bar.addMenu("File")
+
+        self.act_open_source = QAction("Open Source Library...", self)
+        self.act_open_source.setShortcut(QKeySequence.StandardKey.Open)
+        self.act_open_source.triggered.connect(self._on_browse_source)
+        self.file_menu.addAction(self.act_open_source)
+
+        self.act_load_demo = QAction("Load Demo Library", self)
+        self.act_load_demo.setShortcut(QKeySequence("Ctrl+D"))
+        self.act_load_demo.triggered.connect(self.load_demo_library)
+        self.file_menu.addAction(self.act_load_demo)
+
+        self.act_redetect = QAction("Re-Detect DJ Libraries", self)
+        self.act_redetect.setShortcut(QKeySequence("Ctrl+R"))
+        self.act_redetect.triggered.connect(self.refresh_detected_sources)
+        self.file_menu.addAction(self.act_redetect)
+
+        self.file_menu.addSeparator()
+
+        self.act_quit = QAction("Quit", self)
+        self.act_quit.setShortcut(QKeySequence.StandardKey.Quit)
+        self.act_quit.setMenuRole(QAction.MenuRole.QuitRole)
+        self.act_quit.triggered.connect(self.close)
+        self.file_menu.addAction(self.act_quit)
+
+        self.view_menu = menu_bar.addMenu("View")
+        self.view_tab_actions: list[QAction] = []
+        tab_labels = [
+            "Library Converter",
+            "Dual USB",
+            "Set Designer",
+            "Music Discovery",
+            "Mashup && Transitions",
+        ]
+        for idx, label in enumerate(tab_labels):
+            act = QAction(label, self)
+            act.setShortcut(QKeySequence(f"Ctrl+{idx + 1}"))
+            act.triggered.connect(lambda _checked=False, i=idx: self.mode_tabs.setCurrentIndex(i))
+            self.view_menu.addAction(act)
+            self.view_tab_actions.append(act)
+
+        self.tools_menu = menu_bar.addMenu("Tools")
+
+        self.act_path_remap = QAction("Path Remap Rules...", self)
+        self.act_path_remap.triggered.connect(self._open_path_remap_dialog)
+        self.tools_menu.addAction(self.act_path_remap)
+
+        self.act_backup_manager = QAction("Backup Manager...", self)
+        self.act_backup_manager.triggered.connect(self._open_backup_manager)
+        self.tools_menu.addAction(self.act_backup_manager)
+
+        self.tools_menu.addSeparator()
+
+        self.act_check_updates = QAction("Check for Updates...", self)
+        self.act_check_updates.setShortcut(QKeySequence("Ctrl+Shift+U"))
+        self.act_check_updates.triggered.connect(
+            lambda: self.open_update_dialog(auto_trigger_check=True)
+        )
+        self.tools_menu.addAction(self.act_check_updates)
+
     def _build_top_source_bar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("TopSourceBar")
@@ -458,7 +557,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("TitleLabel")
         top_row.addWidget(title)
 
-        sub = QLabel("Cross-Platform DJ Library Converter")
+        sub = QLabel("Windows, Linux & macOS DJ Library Converter")
         sub.setObjectName("MutedLabel")
         top_row.addWidget(sub)
 

@@ -439,10 +439,11 @@ def test_traktor_location_encoding_windows_unc_posix() -> None:
     assert traktor_location_to_path("//nas/dj", "/:Set/:", "Tune.flac") == r"\\nas\dj\Set\Tune.flac"
 
     assert path_to_traktor_location("/Users/dj/Music/Song.mp3") == (
-        "",
+        "Macintosh HD",
         "/:Users/:dj/:Music/:",
         "Song.mp3",
     )
+    assert traktor_location_to_path("Macintosh HD", "/:Users/:dj/:Music/:", "Song.mp3") == "/Users/dj/Music/Song.mp3"
     assert traktor_location_to_path("", "/:Users/:dj/:Music/:", "Song.mp3") == "/Users/dj/Music/Song.mp3"
 
     assert traktor_primary_key_for_path(r"C:\Music\House\Track.mp3") == "C:/:Music/:House/:Track.mp3"

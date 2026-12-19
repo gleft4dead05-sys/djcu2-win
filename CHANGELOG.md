@@ -2,6 +2,19 @@
 
 All notable changes to **DJCU2-Win** are documented in this file.
 
+## [2.4.0] - 2026-12-19
+
+### Added
+- **Unified Windows, Linux & macOS Apple Silicon (arm64) Support:**
+  - Merged `djcu2-mac` into the unified `djcu2-win` repository so all three desktop platforms share one codebase, test suite, auto-updater feed, and release pipeline.
+  - Extended [platform_paths.py](djcu2/core/platform_paths.py) with `is_macos()`, `~/Library/Application Support/DJCU2-Win` data/config paths, `iter_macos_volumes()`, and `DJCU2_BACKUP_DIR` override support in [backup.py](djcu2/core/backup.py).
+  - Added native macOS `/Volumes` + `diskutil info -plist` removable USB drive detection and inspection ([usb.py](djcu2/core/usb.py)), with APFS/NTFS compatibility warnings and HFS+ support.
+  - Added `select_preferred_macos_asset()` in [updater.py](djcu2/core/updater.py) (prefers `macos-arm64.dmg` → `macos-arm64.zip` on macOS, while keeping Linux `.tar.gz` and Windows `.zip` selection intact).
+  - Added cross-platform `path_to_file_uri()` / `file_uri_to_path()` in [translate.py](djcu2/core/translate.py), Homebrew/MacPorts FFmpeg lookup in [loudness.py](djcu2/core/loudness.py), and platform-safe `creationflags` handling in [waveform.py](djcu2/core/waveform.py).
+  - Updated all 9 DJ format adapters with macOS `/Volumes` discovery, Serato POSIX/`/Volumes` path encoding, Traktor `Macintosh HD` / external volume round-tripping (preserving Linux empty-volume behavior), Engine DJ POSIX-on-Windows relpath safety, and macOS library auto-detection for Rekordbox XML, VirtualDJ, djay Pro, and Apple Music.
+  - Added macOS `.icns` icon bundle (`djcu2/assets/djcu2.icns`), `scripts/generate_mac_icon.py`, native top menu bar (`File`, `View`, `Tools`) with standard shortcuts, `apply_macos_appearance()`, APFS/HFS+ USB badges, `Reveal in Finder` update dialog button, `packaging/djcu2_mac.spec`, and `scripts/build_macos_arm64.sh` (DMG + ZIP + ad-hoc signing + SHA-256).
+  - Expanded [.github/workflows/build.yml](.github/workflows/build.yml) to a unified 3-OS CI & release workflow (`windows-latest`, `ubuntu-latest`, and `macos-15` arm64) attaching all 8 release assets in a single GitHub Release.
+
 ## [2.3.0] - 2026-12-18
 
 ### Added

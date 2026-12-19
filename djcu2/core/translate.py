@@ -197,6 +197,60 @@ def nearest_rekordbox_color(color: RGBColor) -> RGBColor:
     return RGBColor(best.r, best.g, best.b)
 
 
+def path_to_file_uri(path: str) -> str:
+    """Convert a macOS/Linux POSIX, Windows local, or UNC path into a file://localhost/ URI."""
+    if not path:
+        return ""
+    stripped = path.strip()
+    if stripped.lower().startswith("file://"):
+        local = file_uri_to_path(stripped)
+        if local:
+            stripped = local
+    is_unc = stripped.startswith("\\\\") or (
+        stripped.startswith("//") and not stripped.startswith("///")
+    )
+    norm = stripped.replace("\\", "/")
+    if is_unc:
+        unc_body = norm.lstrip("/")
+        encoded = quote(unc_body, safe="/:")
+        return f"file://localhost//{encoded}"
+    if norm.startswith("/") and len(norm) > 2 and norm[1].isalpha() and norm[2] == ":":
+        norm = norm[1:]
+    encoded = quote(norm, safe="/:")
+    if not encoded.startswith("/"):
+        return f"file://localhost/{encoded}"
+    return f"file://localhost{encoded}"
+
+
+def file_uri_to_path(uri: str) -> str:
+    """Convert a file:// URI (macOS/Linux POSIX or Windows) to a local path.
+
+    Examples:
+        ``file://localhost/Users/dj/Music/foo%20bar.mp3`` -> ``/Users/dj/Music/foo bar.mp3``
+        ``file://localhost/home/dj/Music/foo%20bar.mp3`` -> ``/home/dj/Music/foo bar.mp3``
+        ``file://localhost/Volumes/USB/track.mp3`` -> ``/Volumes/USB/track.mp3``
+        ``file://localhost/C:/Music/foo.mp3`` -> ``C:/Music/foo.mp3``
+    """
+    if not uri:
+        return ""
+    raw = uri.strip()
+    if raw.lower().startswith("file://"):
+        rest = raw[7:]
+        if rest.lower().startswith("localhost/"):
+            rest = rest[len("localhost") :]  # preserve leading '/'
+        elif rest.lower().startswith("localhost"):
+            rest = rest[len("localhost") :]
+        # Windows drive letter URI like /C:/Music/... -> C:/Music/...
+        if rest.startswith("/") and len(rest) > 2 and rest[1].isalpha() and rest[2] == ":":
+            rest = rest[1:]
+        return unquote(rest)
+    return raw
+
+
+macos_path_to_file_uri = path_to_file_uri
+file_uri_to_macos_path = file_uri_to_path
+
+
 def windows_path_to_file_uri(path: str) -> str:
     """Convert a Windows local or UNC path into a Rekordbox-compatible file://localhost/ URI."""
     if not path:

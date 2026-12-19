@@ -2625,11 +2625,16 @@ class RekordboxUSBAdapter(BaseAdapter):
     )
 
     def detect_default_paths(self) -> list[str]:
-        """Scan mounted volumes (Windows drives & Linux USB mounts) for Rekordbox USB roots (read-only)."""
+        """Scan mounted volumes (Windows drives, Linux mounts, macOS /Volumes) for Rekordbox USB roots."""
+        from djcu2.adapters import base as _adapter_base
         from djcu2.core import platform_paths
 
+        volumes: list[Path] = list(platform_paths.iter_mounted_volumes())
+        if _adapter_base.is_macos_platform() or _adapter_base.DEFAULT_VOLUMES_ROOT != Path("/Volumes"):
+            volumes.extend(_adapter_base.iter_macos_volumes())
+
         found: list[Path] = []
-        for vol_root in platform_paths.iter_mounted_volumes():
+        for vol_root in volumes:
             pdb_cand = vol_root / "PIONEER" / "rekordbox" / "export.pdb"
             xml_cand = vol_root / "PIONEER" / "rekordbox" / "rekordbox.xml"
             try:

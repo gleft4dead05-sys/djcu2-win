@@ -797,12 +797,12 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="djcu2",
-        description="DJCU2-Win: Multi-format DJ library converter for Windows",
+        description="DJCU2-Win: Multi-format DJ library converter for Windows, Linux & macOS",
     )
     parser.add_argument("--version", action="version", version=f"DJCU2-Win {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    p_detect = sub.add_parser("detect", help="Auto-detect installed DJ libraries on Windows")
+    p_detect = sub.add_parser("detect", help="Auto-detect installed DJ libraries on Windows, Linux, or macOS")
     p_detect.add_argument("--json", action="store_true")
     p_detect.set_defaults(func=_cmd_detect)
 

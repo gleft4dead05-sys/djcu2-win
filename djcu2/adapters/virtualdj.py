@@ -16,6 +16,7 @@ from djcu2.adapters.base import (
     BaseAdapter,
     dedup_paths,
     is_linux_platform,
+    is_macos_platform,
     iter_wine_user_dirs,
 )
 from djcu2.core.loudness import gain_db_to_linear, linear_to_gain_db
@@ -157,7 +158,10 @@ class VirtualDJAdapter(BaseAdapter):
     def detect_default_paths(self) -> list[str]:
         """Auto-detect existing VirtualDJ directories on Windows and Linux (read-only)."""
         home = Path.home()
-        candidates: list[Path] = [home / "Documents" / "VirtualDJ"]
+        candidates: list[Path] = [
+            home / "Library" / "Application Support" / "VirtualDJ",
+            home / "Documents" / "VirtualDJ",
+        ]
 
         userprofile = os.environ.get("USERPROFILE")
         if userprofile:
@@ -188,6 +192,8 @@ class VirtualDJAdapter(BaseAdapter):
     def default_export_path(self, base_dir: Optional[str] = None) -> str:
         if base_dir:
             return str(Path(base_dir) / "VirtualDJ")
+        if is_macos_platform():
+            return str(Path.home() / "Library" / "Application Support" / "VirtualDJ")
         return str(Path.home() / "Documents" / "VirtualDJ")
 
     def _resolve_paths(self, path_str: str) -> tuple[Path, Path]:

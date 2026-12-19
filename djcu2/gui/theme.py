@@ -1,4 +1,4 @@
-"""Dark-studio PySide6 theme and native Windows dark title bar helper."""
+"""Dark-studio PySide6 theme and native Windows/macOS dark title bar helpers."""
 
 from __future__ import annotations
 
@@ -37,12 +37,12 @@ COLORS = {
 
 DARK_STUDIO_STYLESHEET = f"""
 * {{
-    font-family: "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-family: "-apple-system", "SF Pro Text", "Helvetica Neue", "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans", sans-serif;
     font-size: 12px;
     color: {COLORS["text_primary"]};
 }}
 
-QMainWindow, QDialog {{
+QMainWindow, QDialog, QWidget#CentralRoot {{
     background-color: {COLORS["bg_root"]};
 }}
 
@@ -385,6 +385,47 @@ QToolTip {{
     padding: 4px 8px;
     border-radius: 4px;
 }}
+
+QMenuBar {{
+    background-color: {COLORS["bg_panel"]};
+    color: {COLORS["text_primary"]};
+    border-bottom: 1px solid {COLORS["border"]};
+    padding: 2px 6px;
+}}
+
+QMenuBar::item {{
+    background: transparent;
+    padding: 4px 10px;
+    border-radius: 4px;
+}}
+
+QMenuBar::item:selected {{
+    background-color: {COLORS["bg_hover"]};
+    color: {COLORS["accent"]};
+}}
+
+QMenu {{
+    background-color: {COLORS["bg_card"]};
+    color: {COLORS["text_primary"]};
+    border: 1px solid {COLORS["border"]};
+    padding: 4px;
+}}
+
+QMenu::item {{
+    padding: 5px 20px 5px 12px;
+    border-radius: 4px;
+}}
+
+QMenu::item:selected {{
+    background-color: #1D3549;
+    color: {COLORS["accent"]};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {COLORS["border"]};
+    margin: 4px 6px;
+}}
 """
 
 
@@ -410,13 +451,30 @@ def build_dark_palette() -> QPalette:
     return palette
 
 
-def apply_dark_title_bar(widget: QWidget) -> bool:
-    """Enable native Windows 10/11 dark title bar via dwmapi DWMWA_USE_IMMERSIVE_DARK_MODE.
+def apply_macos_appearance(widget: Optional[QWidget]) -> bool:
+    """Apply dark macOS appearance hints to a top-level widget.
 
-    Returns True if the Windows DWM attribute was applied, False otherwise.
-    Safe on headless/offscreen platforms and non-Windows systems.
+    On macOS, Qt6 automatically uses native dark window chrome when paired with
+    a dark QPalette and ``NSRequiresAquaSystemAppearance=False`` in ``Info.plist``.
     """
-    if sys.platform != "win32" or widget is None:
+    if widget is None:
+        return False
+    if sys.platform == "darwin":
+        widget.setPalette(build_dark_palette())
+        return True
+    return False
+
+
+def apply_dark_title_bar(widget: Optional[QWidget]) -> bool:
+    """Enable native dark title bar on Windows (dwmapi) or macOS (dark palette).
+
+    Returns True if applied, False on Linux/headless/offscreen hosts.
+    """
+    if widget is None:
+        return False
+    if sys.platform == "darwin":
+        return apply_macos_appearance(widget)
+    if sys.platform != "win32":
         return False
     try:
         hwnd = int(widget.winId())
@@ -450,8 +508,12 @@ def apply_theme(app: Optional[QApplication] = None, widget: Optional[QWidget] = 
     if isinstance(target_app, QApplication):
         target_app.setStyle("Fusion")
         target_app.setPalette(build_dark_palette())
-        base_font = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
-        target_app.setFont(QFont(base_font, 9))
+        if sys.platform == "darwin":
+            target_app.setFont(QFont("SF Pro Text", 10))
+        elif sys.platform == "win32":
+            target_app.setFont(QFont("Segoe UI", 9))
+        else:
+            target_app.setFont(QFont("DejaVu Sans", 9))
         target_app.setStyleSheet(DARK_STUDIO_STYLESHEET)
     if widget is not None:
         widget.setStyleSheet(DARK_STUDIO_STYLESHEET)

@@ -45,6 +45,11 @@ NML_PROGRAM = "Traktor"
 
 _RATING_STEPS = (0, 51, 102, 153, 204, 255)
 _DRIVE_RE = re.compile(r"^[A-Za-z]:$")
+_MACOS_BOOT_VOLUMES = frozenset({"", "/", "macintosh hd", "macintosh ssd", "macos"})
+_MACOS_ROOT_SEGMENTS = frozenset(
+    {"users", "volumes", "applications", "library", "system", "private", "var", "tmp", "opt", "home"}
+)
+_MACOS_EXPLICIT_BOOT_TOP_DIRS = frozenset({"users", "applications", "library", "system"})
 
 # Traktor Pro 1..8 track color indices
 _TRAKTOR_COLORS: dict[int, RGBColor] = {
@@ -131,8 +136,12 @@ def traktor_location_to_path(volume: str, dir_attr: str, file_name: str) -> str:
         tail = segments + ([fname] if fname else [])
         return unc_base + ("\\" + "\\".join(tail) if tail else "")
 
-    # POSIX / macOS volume or empty volume
     tail = segments + ([fname] if fname else [])
+    if vol and vol.lower() not in _MACOS_BOOT_VOLUMES:
+        # Boot volume with custom macOS name (e.g. "MacBook SSD") still has DIR starting with /:Users/:...
+        if segments and segments[0].lower() in _MACOS_ROOT_SEGMENTS:
+            return "/" + "/".join(tail)
+        return "/Volumes/" + vol + ("/" + "/".join(tail) if tail else "")
     return "/" + "/".join(tail) if tail else fname
 
 
@@ -169,14 +178,34 @@ def path_to_traktor_location(path: str) -> tuple[str, str, str]:
         dir_attr = ("/:" + "/:".join(dir_segs) + "/:") if dir_segs else "/:"
         return (volume, dir_attr, file_name)
 
-    # POSIX path
+    # macOS / Linux POSIX path
     norm = raw.replace("\\", "/")
-    dir_part, file_name = os.path.split(norm) if "/" not in norm else norm.rsplit("/", 1)
-    if "/" not in norm:
-        dir_part, file_name = "", norm
-    dir_segs = [seg for seg in dir_part.split("/") if seg]
-    dir_attr = ("/:" + "/:".join(dir_segs) + "/:") if dir_segs else "/:"
-    return ("", dir_attr, file_name)
+    if norm.startswith("/"):
+        parts = [seg for seg in norm.split("/") if seg]
+        if len(parts) >= 2 and parts[0] == "Volumes":
+            volume = parts[1]
+            rest_parts = parts[2:]
+            if rest_parts:
+                file_name = rest_parts[-1]
+                dir_segs = rest_parts[:-1]
+            else:
+                file_name = ""
+                dir_segs = []
+            dir_attr = ("/:" + "/:".join(dir_segs) + "/:") if dir_segs else "/:"
+            return (volume, dir_attr, file_name)
+        dir_part, file_name = norm.rsplit("/", 1)
+        dir_segs = [seg for seg in dir_part.split("/") if seg]
+        dir_attr = ("/:" + "/:".join(dir_segs) + "/:") if dir_segs else "/:"
+        if dir_segs and dir_segs[0].lower() in _MACOS_EXPLICIT_BOOT_TOP_DIRS:
+            return ("Macintosh HD", dir_attr, file_name)
+        return ("", dir_attr, file_name)
+
+    if "/" in norm:
+        dir_part, file_name = norm.rsplit("/", 1)
+        dir_segs = [seg for seg in dir_part.split("/") if seg]
+        dir_attr = ("/:" + "/:".join(dir_segs) + "/:") if dir_segs else "/:"
+        return ("", dir_attr, file_name)
+    return ("", "/:", norm)
 
 
 def traktor_primary_key_for_path(path: str) -> str:

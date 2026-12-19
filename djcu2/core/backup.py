@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -29,7 +30,10 @@ class BackupEntry:
 
 
 def default_backup_root() -> Path:
-    """Return the default backup root under the platform app data directory."""
+    """Return the default backup root under the platform app data directory (or DJCU2_BACKUP_DIR)."""
+    env_override = (os.environ.get("DJCU2_BACKUP_DIR") or "").strip()
+    if env_override:
+        return Path(env_override).expanduser()
     return app_data_dir() / "backups"
 
 

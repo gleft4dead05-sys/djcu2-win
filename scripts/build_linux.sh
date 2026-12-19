@@ -2,13 +2,13 @@
 set -euo pipefail
 
 # Builds a self-contained portable Linux x64 release bundle for DJCU2-Win:
-#   dist/DJCU2-Win-v2.3.0-linux-x64/
-#   dist/DJCU2-Win-v2.3.0-linux-x64.tar.gz
-#   dist/DJCU2-Win-v2.3.0-linux-x64.tar.gz.sha256
+#   dist/DJCU2-Win-v2.4.0-linux-x64/
+#   dist/DJCU2-Win-v2.4.0-linux-x64.tar.gz
+#   dist/DJCU2-Win-v2.4.0-linux-x64.tar.gz.sha256
 
 SCRIPTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "${SCRIPTS_DIR}/.." && pwd)"
-VERSION="2.3.0"
+VERSION="2.4.0"
 RELEASE_NAME="DJCU2-Win-v${VERSION}-linux-x64"
 DIST_ROOT="${PROJECT_ROOT}/dist"
 BUNDLE_DIR="${DIST_ROOT}/${RELEASE_NAME}"
@@ -86,7 +86,7 @@ chmod +x "${BUNDLE_DIR}/install_linux_desktop.sh"
 cp -f "${PROJECT_ROOT}/packaging/djcu2-win.desktop" "${BUNDLE_DIR}/djcu2-win.desktop"
 
 cat > "${BUNDLE_DIR}/QUICKSTART.txt" <<'EOF'
-DJCU2-Win v2.3.0 (Portable Linux x64)
+DJCU2-Win v2.4.0 (Portable Linux x64)
 =====================================
 
 No Python installation required -- Python, PySide6/Qt6, mutagen, bundled FFmpeg
