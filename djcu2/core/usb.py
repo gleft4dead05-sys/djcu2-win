@@ -685,12 +685,26 @@ def inspect_usb_target(
 ) -> USBDriveInfo:
     """Inspect a USB drive root or directory for filesystem compatibility and DJ databases."""
     target = _normalize_target_root(path)
-    use_macos = is_macos(platform) or (diskutil_runner is not None and platform is None)
+    use_win = is_windows(platform) and not (diskutil_runner is not None and platform is None)
+    use_macos = (not use_win) and (
+        is_macos(platform) or (diskutil_runner is not None and platform is None)
+    )
 
     disk_total, disk_free = _safe_disk_usage(target)
     macos_display_vol: Optional[str] = None
 
-    if use_macos:
+    if use_win:
+        vol_root = (
+            _volume_root_for_path(target)
+            if platform is None
+            else _normalize_volume_root(str(target), platform=platform)
+        )
+        drive_code = _win32_get_drive_type(vol_root)
+        drive_type = _DRIVE_TYPE_NAMES.get(drive_code, "unknown")
+        label, filesystem = _win32_get_volume_info(vol_root)
+        total_bytes, free_bytes = disk_total, disk_free
+        root_display = str(target)
+    elif use_macos:
         vol_root = _normalize_volume_root(str(target), platform="darwin")
         runner = diskutil_runner or _default_diskutil_runner
         plist_bytes: Optional[bytes] = None
@@ -722,17 +736,6 @@ def inspect_usb_target(
             total_bytes = disk_total
             free_bytes = disk_free
             macos_display_vol = vol_root
-        root_display = str(target)
-    elif is_windows(platform):
-        vol_root = (
-            _volume_root_for_path(target)
-            if platform is None
-            else _normalize_volume_root(str(target), platform=platform)
-        )
-        drive_code = _win32_get_drive_type(vol_root)
-        drive_type = _DRIVE_TYPE_NAMES.get(drive_code, "unknown")
-        label, filesystem = _win32_get_volume_info(vol_root)
-        total_bytes, free_bytes = disk_total, disk_free
         root_display = str(target)
     else:
         raw_str = str(path).strip()
@@ -819,9 +822,22 @@ def detect_usb_drives(
     diskutil_runner: Optional[Callable[[str], Optional[bytes]]] = None,
 ) -> list[USBDriveInfo]:
     """Detect mounted removable USB drives on Windows, macOS (/Volumes + diskutil), or Linux (/proc/mounts + sysfs)."""
-    use_macos = is_macos(platform) or (
-        (volumes_root is not None or diskutil_runner is not None) and platform is None
-    )
+    explicit_macos_args = (
+        volumes_root is not None or diskutil_runner is not None
+    ) and platform is None
+    use_win = is_windows(platform) and not explicit_macos_args
+    use_macos = (not use_win) and (is_macos(platform) or explicit_macos_args)
+
+    if use_win:
+        drives: list[USBDriveInfo] = []
+        for root in _win32_get_logical_drives():
+            if _win32_get_drive_type(root) != DRIVE_REMOVABLE:
+                continue
+            if not os.path.exists(root):
+                continue
+            drives.append(inspect_usb_target(root, platform=platform))
+        return drives
+
     if use_macos:
         scan_root = Path(volumes_root) if volumes_root is not None else Path("/Volumes")
         if not scan_root.is_dir():
@@ -855,16 +871,6 @@ def detect_usb_drives(
                     info.label = vol.name
                 mac_drives.append(info)
         return mac_drives
-
-    if is_windows(platform):
-        drives: list[USBDriveInfo] = []
-        for root in _win32_get_logical_drives():
-            if _win32_get_drive_type(root) != DRIVE_REMOVABLE:
-                continue
-            if not os.path.exists(root):
-                continue
-            drives.append(inspect_usb_target(root, platform=platform))
-        return drives
 
     drives = []
     seen_mounts: set[str] = set()
