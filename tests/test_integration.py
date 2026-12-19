@@ -911,9 +911,12 @@ def _assert_dual_usb_libraries_match(
     rb_paths = sorted(t.canonical_path_key() for t in rb_lib.tracks.values())
     eng_paths = sorted(t.canonical_path_key() for t in eng_lib.tracks.values())
     assert rb_paths == eng_paths
-    for p in rb_paths:
-        assert Path(p).is_file(), f"Resolved shared audio path does not exist: {p}"
-        assert (usb_root / "Contents").resolve() in Path(p).resolve().parents
+    contents_root = (usb_root / "Contents").resolve()
+    for lib in (rb_lib, eng_lib):
+        for t in lib.tracks.values():
+            fp = Path(t.file_path)
+            assert fp.is_file(), f"Resolved shared audio path does not exist: {fp}"
+            assert contents_root in fp.resolve().parents
 
     rb_playlists = {p for p, _ in rb_lib.root_playlist.iter_playlists()}
     eng_playlists = {p for p, _ in eng_lib.root_playlist.iter_playlists()}
